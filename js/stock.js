@@ -682,6 +682,8 @@ export const stock = {
   syncOrders() { return this.ordersApi("sync").catch(() => null); },
   startPick(orderId, takeOver = false) { return this.ordersApi("start-pick", { orderId, takeOver, device: this.deviceName }); },
   savePick(orderId, picked, opts = {}) { return this.ordersApi("save-pick", { orderId, picked, device: this.deviceName, ...opts }); },
+  /** Combined pick list: orders = [{ orderId, picked }]. Returns { moved: [numbers], skipped: [{ number, reason }] }. */
+  batchPick(orders) { return this.ordersApi("batch-pick", { orders, device: this.deviceName }); },
 
   /** Every Order Label printed on any tablet. */
   async loadLabels() {

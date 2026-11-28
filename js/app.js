@@ -449,6 +449,11 @@ document.addEventListener("keydown", (e) => {
     keyInput(e, { onScan: (c) => stockScan(c.trim()), onType: (c) => setStockSearch(stockSearch + c), onDelete: () => setStockSearch(stockSearch.slice(0, -1)) });
     return;
   }
+  if ($("#batch").classList.contains("on")) {
+    if ($("#overlay").classList.contains("on")) return;
+    keyInput(e, { onScan: (c) => batchScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) batchScan(c.trim()); }, onDelete: () => {} });
+    return;
+  }
   if ($("#pick").classList.contains("on")) {
     if ($("#overlay").classList.contains("on")) return;
     keyInput(e, { onScan: (c) => pickScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) pickScan(c.trim()); }, onDelete: () => {} });
@@ -1802,6 +1807,7 @@ $("#backBtn").onclick = async () => {
   if ($("#stock").classList.contains("on") && pickForTake) { pickForTake = false; return openStock("take"); }
   if ($("#stock").classList.contains("on")) return leaveToHome();
   if ($("#pick").classList.contains("on")) return pausePick();
+  if ($("#batch").classList.contains("on")) return openOrders();
   home();
 };
 $("#setBtn").onclick = openSettings;
@@ -1839,10 +1845,12 @@ face.load().then((f) => document.fonts.add(f)).catch(() => {}).finally(() => { i
 /* ---------- Orders: paid website orders to pick (then make and label) ----------
    Payaz Stock copies paid WooCommerce orders in (it only ever reads the website).
    The parts to pick come from the parts lists set on the website (Website orders >
-   Parts lists). Picking doesn't change stock: it records what was picked (and which
-   serial numbers) and moves the order to "To make". */
+   Parts lists). Picking only counts the parts (which tablet or card reader goes
+   with which order is decided when its Order Label is printed in the make room) and
+   moves the order to "To make". Stock doesn't change. Orders can be picked one at a
+   time, or together from the combined pick list. */
 let oData = { orders: [], recipes: {}, loaded: false }, oTab = "to_pick", oBusy = false, oTimer = null;
-let pk = { order: null, rows: [], picked: [], msg: null, saveTimer: null, saving: null, unsaved: false };
+let pk = { order: null, rows: [], picked: [], seen: [], msg: null, saveTimer: null, saving: null, unsaved: false };
 const PICK_STALE = 20 * 60000;
 const ICONS = [[/card reader/i, "\u{1F4B3}"], [/tablet|lenovo|tab /i, "\u{1F4F1}"], [/box/i, "\u{1F4E6}"], [/lead|cable|plug|charg/i, "\u{1F50C}"], [/screw|washer|insert/i, "\u{1F529}"], [/security|lock/i, "\u{1F512}"], [/sim/i, "\u{1F4F6}"], [/tape|glue/i, "\u{1F9F7}"]];
 const partIcon = (it) => {
@@ -1908,6 +1916,9 @@ function drawOrders() {
   $("#oCntMake").textContent = oData.orders.filter((o) => o.stage === "to_make").length;
   document.querySelectorAll("[data-otab]").forEach((b) => b.classList.toggle("on", b.dataset.otab === oTab));
   $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : "Oldest first · new orders appear automatically";
+  const nb = oData.loaded ? batchEligible().length : 0;
+  $("#oBatch").textContent = `\u{1F9FE} Pick list${nb ? ` (${nb} order${nb === 1 ? "" : "s"})` : ""}`;
+  $("#oBatch").style.display = oTab === "to_pick" ? "" : "none";
   if (!oData.loaded) { $("#oList").innerHTML = `<div class="o-empty">Loading…</div>`; return; }
   $("#oList").innerHTML = list.length ? list.map((o) => {
     const st = orderStatus(o), age = daysOld(o.date_created);
@@ -1939,7 +1950,8 @@ async function openPick(o, takeOver = false) {
   pk.order = r.order;
   pk.rows = planOrder(r.order, oData.recipes).parts.map((x) => ({ ...x, item: itemOf(x.item_id) }));
   const keys = new Set(pk.rows.map((x) => x.key));
-  pk.picked = (r.order.picked || []).filter((x) => keys.has(x.key));
+  pk.picked = (r.order.picked || []).filter((x) => keys.has(x.key)).map(({ serial, ...x }) => x);
+  pk.seen = [];
   pk.unsaved = false;
   pk.msg = pk.picked.length ? ["info", `Carrying on: ${pk.picked.length} already picked.`, "Scan the next part."] : ["info", `Put everything in a tray marked ${r.order.number}.`, "Go to the highlighted shelf and scan the part."];
   $("#hdrTitle").textContent = `Picking #${r.order.number}`; show("pick"); poke();
@@ -1961,11 +1973,10 @@ function drawPick() {
   $("#pkParts").innerHTML = pk.rows.length ? pk.rows.map((row, i) => {
     const it = row.item, d = rowDone(row), full = d >= row.qty, serial = it && it.tracking_type === "serial";
     const have = it ? onSite(it) : 0;
-    const serials = pk.picked.filter((x) => x.key === row.key && x.serial).map((x) => `<span class="o-sn">${esc(x.serial)}</span>`).join("");
     const how = !it ? `<span class="short">This item has been deleted from Payaz Stock. Tell a manager.</span>`
       : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "scan the serial number" : "scan the barcode, or tap ✓"}${!full && have < row.qty ? ` · <span class="short">only ${have} on site</span>` : ""}`;
     return `<button class="o-part ${full ? "got" : i === next ? "next" : ""}" data-row="${i}"><div class="ic">${partIcon(it)}</div><div style="min-width:0">` +
-      `<div class="why">${esc(row.why)}</div><div class="nm">${esc(it ? it.name : "Deleted item")}</div><div class="how">${how}</div>${serials ? `<div>${serials}</div>` : ""}</div>` +
+      `<div class="why">${esc(row.why)}</div><div class="nm">${esc(it ? it.name : "Deleted item")}</div><div class="how">${how}</div></div>` +
       `<div class="o-qty">${Math.min(d, row.qty)} / ${row.qty}<small>${full ? "picked ✓" : "to pick"}</small></div></button>`;
   }).join("") : `<div class="o-empty">Nothing to pick for this order (its products are set as "Nothing to pick").</div>`;
   $("#pkParts").querySelectorAll("[data-row]").forEach((b) => (b.onclick = () => tapRow(+b.dataset.row)));
@@ -1983,7 +1994,7 @@ function tapRow(i) {
   if (rowLeft(row) === 0) {
     return overlay(`Put one ${row.item.name} back?`, "Only if it was picked by mistake.", false, false, { label: "Put one back", closeLabel: "Keep it", run: () => {
       const idx = pk.picked.map((x) => x.key).lastIndexOf(row.key);
-      if (idx >= 0) { const [x] = pk.picked.splice(idx, 1); setPickMsg("info", `Taken off: ${row.item.name}${x.serial ? ` ${x.serial}` : ""}.`, "Put it back on the shelf."); queuePickSave(); }
+      if (idx >= 0) { pk.picked.splice(idx, 1); pk.seen = []; setPickMsg("info", `Taken off: one ${row.item.name}.`, "Put it back on the shelf."); queuePickSave(); }
     } });
   }
   if (row.item.tracking_type === "serial") {
@@ -1993,7 +2004,8 @@ function tapRow(i) {
   addPicked(row, "");
 }
 function addPicked(row, serial) {
-  pk.picked.push({ key: row.key, item_id: row.item_id, qty: 1, ...(serial ? { serial } : {}), at: new Date().toISOString() });
+  pk.picked.push({ key: row.key, item_id: row.item_id, qty: 1, at: new Date().toISOString() });
+  if (serial) pk.seen.push(serial); // only to catch the same unit scanned twice; not attached to the order
   const nxt = pk.rows.find((x) => rowLeft(x) > 0);
   setPickMsg("ok", `✓ ${row.item ? row.item.name : "Part"}${serial ? ` ${serial}` : ""} picked.`,
     nxt ? `Next: ${nxt.item ? nxt.item.name : "deleted item"}${nxt.item && nxt.item.location ? ` from shelf ${nxt.item.location}` : ""}.` : "Everything is picked. Tap Send to Make.");
@@ -2010,16 +2022,15 @@ async function pickScan(code) {
     if (!unit) return setPickMsg("bad", `${code} isn't in Payaz Stock.`, "Scan again, or check it has been booked in.");
     item = itemOf(unit.item_id) || { id: unit.item_id, name: unit.item_name, category: "" };
     serial = unit.serial_number || S.normaliseSerial(code);
-    if (pk.picked.some((x) => x.serial === serial)) return setPickMsg("bad", `${serial} is already picked for this order.`);
+    if (pk.seen.includes(serial)) return setPickMsg("bad", `You've already scanned ${serial}.`, "Scan a different one.");
     if (unit.status !== "in_stock") return setPickMsg("bad", `${serial} (${item.name}) is recorded as ${String(unit.status).replace("_", " ")}, not in stock.`, "Use a different one, and tell a manager.");
-    if (unit.picked_for_order && unit.picked_for_order !== pk.order.id) return setPickMsg("bad", `${serial} has already been picked for another order.`, "Use a different one.");
   }
   const rows = pk.rows.filter((x) => x.item_id === item.id);
   const row = rows.find((x) => rowLeft(x) > 0);
   if (!row) {
     const back = item.location ? ` Put it back on shelf ${item.location}.` : " Put it back.";
     if (rows.length) return setPickMsg("bad", `You already have every ${item.name} this order needs.`, back.trim());
-    const similar = pk.rows.find((x) => rowLeft(x) > 0 && x.item && item.category && x.item.category === item.category);
+    const similar = item.tracking_type === "serial" && pk.rows.find((x) => rowLeft(x) > 0 && x.item && x.item.tracking_type === "serial" && item.category && x.item.category === item.category);
     return setPickMsg("bad", similar ? `✗ That's a ${item.name}, not a ${similar.item.name}.` : `✗ This order doesn't need a ${item.name}.`,
       (similar ? `This order needs a ${similar.item.name}.` : "") + back);
   }
@@ -2037,11 +2048,7 @@ async function savePickNow(opts, o = pk.order) {
       await S.savePick(o.id, pk.picked, opts);
       pk.unsaved = false; if (pk.order === o) drawPick();
     } catch (e) {
-      if (e.code === "serial" && e.serial) {
-        pk.picked = pk.picked.filter((x) => x.serial !== e.serial);
-        setPickMsg("bad", friendlyError(e), "It has been taken off this order. Use a different one.");
-        queuePickSave();
-      } else if (e.code === "offline") { pk.unsaved = true; if (pk.order === o) drawPick(); }
+      if (e.code === "offline") { pk.unsaved = true; if (pk.order === o) drawPick(); }
       throw e;
     }
   };
@@ -2058,17 +2065,179 @@ $("#pkDone").onclick = async () => {
     overlay(`Order #${o.number} picked ✓`, "It's now on the To make list on both tablets. Take the tray to the make area.");
     loadOrders(false); openOrders("to_pick");
   } catch (e) {
-    if (e.code === "serial") return hideOverlay();
     overlay("Couldn't finish picking", friendlyError(e), true);
   }
 };
 async function pausePick() {
   const o = pk.order;
   pk.order = null;
-  if (o) { overlay("Saving…", "", false, true); try { await savePickNow({ pause: true }, o); hideOverlay(); } catch (e) { if (e.code !== "serial") overlay("Saved on this tablet only", "Couldn't reach Payaz Stock. Picked items will need scanning again if the tablet is restarted.", true); } }
+  if (o) { overlay("Saving…", "", false, true); try { await savePickNow({ pause: true }, o); hideOverlay(); } catch (e) { overlay("Saved on this tablet only", "Couldn't reach Payaz Stock. Picked items will need scanning again if the tablet is restarted.", true); } }
   loadOrders(false); openOrders();
 }
 $("#pkPause").onclick = () => pausePick();
+
+/* ---------- combined pick list: pick the parts for several orders in one go ----------
+   Totals of every part needed for the orders on the list, in shelf order. Each scan
+   (or tap, for parts with no barcode) counts one. When finished, every order that is
+   fully covered (oldest first) moves to To make; the rest stay in To pick. Counts are
+   kept on this tablet until finished, so a sleep or a power cut doesn't lose them. */
+const BT_KEY = "payaz-picklist";
+let bt = { ids: [], counts: {}, seen: [], msg: null, started: "" };
+function btSave() { try { localStorage.setItem(BT_KEY, JSON.stringify({ ...bt, msg: null, uid: S.user && S.user.uid })); } catch (e) {} }
+function btRestore() {
+  try {
+    const j = JSON.parse(localStorage.getItem(BT_KEY) || "null");
+    if (j && j.uid === (S.user && S.user.uid) && Date.now() - Date.parse(j.started) < 12 * 3600000) return j;
+  } catch (e) {}
+  return null;
+}
+/** Orders that can go on a pick list: waiting, parts set, not started or being picked on their own. */
+function batchEligible() {
+  return oData.orders.filter((o) => {
+    if (o.stage !== "to_pick" || pickedQty(o) > 0) return false;
+    const p = o.picking;
+    if (p && Date.now() - Date.parse(p.at) < PICK_STALE) return false;
+    return !planOrder(o, oData.recipes).missing.length;
+  }).sort((a, b) => (a.date_created || "").localeCompare(b.date_created || ""));
+}
+const sumByItem = (parts) => parts.reduce((m, x) => { m[x.item_id] = (m[x.item_id] || 0) + x.qty; return m; }, {});
+function btState() {
+  const orders = batchEligible().filter((o) => bt.ids.includes(o.id)).map((o) => ({ o, plan: planOrder(o, oData.recipes) }));
+  const need = {}, forOrders = {};
+  for (const { plan } of orders) for (const [id, q] of Object.entries(sumByItem(plan.parts))) { need[id] = (need[id] || 0) + q; forOrders[id] = (forOrders[id] || 0) + 1; }
+  // Which orders the counted parts cover, oldest first
+  const left = { ...bt.counts }, covered = new Set(), missing = {};
+  for (const { o, plan } of orders) {
+    const n = sumByItem(plan.parts), short = Object.entries(n).find(([id, q]) => (left[id] || 0) < q);
+    if (short) { missing[o.id] = short; continue; }
+    Object.entries(n).forEach(([id, q]) => (left[id] -= q));
+    covered.add(o.id);
+  }
+  const locOf = (id) => (itemOf(id) && itemOf(id).location) || "~";
+  const rows = Object.keys({ ...need, ...bt.counts }).filter((id) => need[id] || bt.counts[id])
+    .sort((a, b) => locOf(a).localeCompare(locOf(b), "en", { numeric: true }) || ((itemOf(a) || {}).name || "").localeCompare((itemOf(b) || {}).name || ""));
+  return { orders, need, forOrders, covered, missing, rows };
+}
+function openBatch() {
+  if (!oData.loaded) return;
+  const saved = btRestore(), eligible = batchEligible().map((o) => o.id);
+  if (!eligible.length) return overlay("Nothing for a pick list", "Every waiting order is already being picked, or still needs its parts set on the website (Website orders > Parts lists).");
+  if (saved) bt = { ...saved, ids: saved.ids.filter((id) => eligible.includes(id)), msg: ["info", "Carrying on with your pick list.", "Scan the next part."] };
+  else bt = { ids: eligible, counts: {}, seen: [], started: new Date().toISOString(), msg: ["info", "Pick every part on the list, in shelf order.", "Scan each one, or tap parts that have no barcode."] };
+  $("#hdrTitle").textContent = "Pick list"; show("batch"); poke();
+  btSave(); drawBatch();
+}
+$("#oBatch").onclick = () => openBatch();
+function drawBatch() {
+  const st = btState(), eligible = batchEligible();
+  $("#btOrders").innerHTML = eligible.map((o) => {
+    const on = bt.ids.includes(o.id), m = st.missing[o.id];
+    const sub = !on ? "Left out" : st.covered.has(o.id) ? "✓ All its parts are picked" : m ? `Still needs ${(itemOf(m[0]) || { name: "a part" }).name}` : "";
+    return `<button class="o-bo ${on ? "on" : "off"}" data-bo="${esc(o.id)}"><div class="bx">${on ? "✓" : ""}</div><div class="t">#${esc(o.number)} ${esc(o.customer || "")}</div>` +
+      `<div class="s ${on && st.covered.has(o.id) ? "ok" : on && m ? "bad" : ""}">${esc(sub)}</div></button>`;
+  }).join("");
+  $("#btOrders").querySelectorAll("[data-bo]").forEach((b) => (b.onclick = () => {
+    const id = b.dataset.bo; bt.ids = bt.ids.includes(id) ? bt.ids.filter((x) => x !== id) : [...bt.ids, id]; btSave(); drawBatch(); poke();
+  }));
+  const other = oData.orders.filter((o) => o.stage === "to_pick").length - eligible.length;
+  $("#btOther").textContent = other > 0 ? `${other} other order${other === 1 ? " isn't" : "s aren't"} on this list (parts not set, or being picked on their own).` : "";
+  const total = Object.values(st.need).reduce((a, b) => a + b, 0);
+  const done = Object.entries(st.need).reduce((n, [id, q]) => n + Math.min(q, bt.counts[id] || 0), 0);
+  $("#btProg").innerHTML = `${done} of ${total} parts picked <div class="o-bar"><i style="width:${total ? (done / total) * 100 : 0}%"></i></div>${st.covered.size} of ${st.orders.length} orders ready`;
+  $("#btMsg").innerHTML = bt.msg ? `<div class="o-msg ${bt.msg[0]}">${esc(bt.msg[1])}${bt.msg[2] ? `<small>${esc(bt.msg[2])}</small>` : ""}</div>` : "";
+  const next = st.rows.find((id) => (bt.counts[id] || 0) < (st.need[id] || 0));
+  $("#btParts").innerHTML = st.rows.length ? st.rows.map((id) => {
+    const it = itemOf(id), need = st.need[id] || 0, got = bt.counts[id] || 0, serial = it && it.tracking_type === "serial";
+    const cls = got > need ? "extra" : got >= need ? "got" : id === next ? "next" : "";
+    const have = it ? onSite(it) : 0;
+    const how = !it ? `<span class="short">Deleted from Payaz Stock. Tell a manager.</span>`
+      : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "scan the serial number" : "scan the barcode, or tap ✓"}` +
+        (got > need ? ` · <span class="short">${got - need} too many: put back</span>` : need > got && have < need ? ` · <span class="short">only ${have} on site</span>` : "");
+    return `<button class="o-part ${cls}" data-bi="${esc(id)}"><div class="ic">${partIcon(it)}</div><div style="min-width:0">` +
+      `<div class="why">For ${st.forOrders[id] || 0} order${st.forOrders[id] === 1 ? "" : "s"}</div><div class="nm">${esc(it ? it.name : "Deleted item")}</div><div class="how">${how}</div></div>` +
+      `<div class="o-qty">${got} / ${need}<small>${got >= need && need ? "picked ✓" : "to pick"}</small></div></button>`;
+  }).join("") : `<div class="o-empty">Tick some orders on the left.</div>`;
+  $("#btParts").querySelectorAll("[data-bi]").forEach((b) => (b.onclick = () => batchTap(b.dataset.bi)));
+  $("#btDone").disabled = st.covered.size === 0;
+  $("#btDone").textContent = st.covered.size ? `Send ${st.covered.size} order${st.covered.size === 1 ? "" : "s"} to Make` : "Pick a whole order first";
+  const nx = $("#btParts").querySelector(".next");
+  if (nx) nx.scrollIntoView({ block: "nearest" });
+}
+function btMsg(kind, text, sub) { bt.msg = [kind, text, sub || ""]; drawBatch(); }
+function btCount(id, serial) {
+  bt.counts[id] = (bt.counts[id] || 0) + 1;
+  if (serial) bt.seen.push({ serial, item_id: id }); // only to catch the same unit scanned twice
+  btSave();
+  const st = btState(), it = itemOf(id), nxt = st.rows.find((x) => (bt.counts[x] || 0) < (st.need[x] || 0));
+  btMsg("ok", `✓ ${it ? it.name : "Part"}: ${bt.counts[id]} of ${st.need[id] || 0}`,
+    nxt ? `Next: ${(itemOf(nxt) || {}).name || "part"}${itemOf(nxt) && itemOf(nxt).location ? ` from shelf ${itemOf(nxt).location}` : ""}.` : "Everything is picked. Tap Send to Make.");
+}
+function batchTap(id) {
+  const it = itemOf(id), st = btState(), got = bt.counts[id] || 0, need = st.need[id] || 0;
+  if (!it) return;
+  poke();
+  if (got >= need && got > 0) {
+    return overlay(`Put one ${it.name} back?`, got > need ? `You have ${got - need} more than the orders need.` : "Only if it was picked by mistake.", false, false, { label: "Put one back", closeLabel: "Keep it", run: () => {
+      bt.counts[id] = got - 1;
+      const i = bt.seen.map((x) => x.item_id).lastIndexOf(id); if (i >= 0) bt.seen.splice(i, 1);
+      btSave(); btMsg("info", `Taken off: one ${it.name}.`, "Put it back on the shelf.");
+    } });
+  }
+  if (it.tracking_type === "serial") {
+    return overlay(`Scan each ${it.name}'s serial number`, "Use the barcode scanner on the serial number label (not the box barcode).", false, false,
+      hasCamera ? { label: "\u{1F4F7} Use camera", closeLabel: "OK", run: () => scanWithCamera((c) => batchScan(String(c || "").trim())) } : null);
+  }
+  btCount(id, "");
+}
+async function batchScan(code) {
+  if (!code || !$("#batch").classList.contains("on")) return;
+  poke();
+  let item = S.findByCode(code), serial = "";
+  if (item && item.tracking_type === "serial") return btMsg("bad", `That's the ${item.name} box barcode.`, "Scan the serial number on the item itself.");
+  if (!item) {
+    let unit = null;
+    try { unit = await S.lookupSerial(code); } catch (e) { return btMsg("bad", "Couldn't check that serial number.", friendlyError(e)); }
+    if (!unit) return btMsg("bad", `${code} isn't in Payaz Stock.`, "Scan again, or check it has been booked in.");
+    item = itemOf(unit.item_id) || { id: unit.item_id, name: unit.item_name, category: "" };
+    serial = unit.serial_number || S.normaliseSerial(code);
+    if (bt.seen.some((x) => x.serial === serial)) return btMsg("bad", `You've already scanned ${serial}.`, "Scan a different one.");
+    if (unit.status !== "in_stock") return btMsg("bad", `${serial} (${item.name}) is recorded as ${String(unit.status).replace("_", " ")}, not in stock.`, "Use a different one, and tell a manager.");
+  }
+  const st = btState(), need = st.need[item.id] || 0, got = bt.counts[item.id] || 0;
+  const back = item.location ? ` Put it back on shelf ${item.location}.` : " Put it back.";
+  if (!need) {
+    const similar = item.tracking_type === "serial" && st.rows.find((id) => (bt.counts[id] || 0) < (st.need[id] || 0) && itemOf(id) && itemOf(id).tracking_type === "serial" && item.category && itemOf(id).category === item.category);
+    return btMsg("bad", similar ? `✗ That's a ${item.name}, not a ${itemOf(similar).name}.` : `✗ None of these orders need a ${item.name}.`, (similar ? `These orders need ${itemOf(similar).name}.` : "") + back);
+  }
+  if (got >= need) return btMsg("bad", `You already have all ${need} ${item.name} needed.`, back.trim());
+  btCount(item.id, serial);
+}
+$("#btClear").onclick = () => overlay("Start the pick list again?", "All the counts go back to zero. Put the parts you've picked back first, or count them again.", false, false, {
+  label: "Start again", closeLabel: "Cancel", run: () => { bt.counts = {}; bt.seen = []; btSave(); btMsg("info", "Counts cleared.", "Scan each part again."); },
+});
+$("#btDone").onclick = () => {
+  const st = btState();
+  if (!st.covered.size) return;
+  const send = st.orders.filter(({ o }) => st.covered.has(o.id));
+  const stay = st.orders.filter(({ o }) => !st.covered.has(o.id));
+  const used = {};
+  send.forEach(({ plan }) => Object.entries(sumByItem(plan.parts)).forEach(([id, q]) => (used[id] = (used[id] || 0) + q)));
+  const extra = Object.entries(bt.counts).filter(([id, n]) => n > (used[id] || 0)).map(([id, n]) => `${n - (used[id] || 0)} × ${(itemOf(id) || { name: "deleted item" }).name}`);
+  const sub = [`Orders: ${send.map(({ o }) => o.number).join(", ")}.`, stay.length ? `${stay.length} order${stay.length === 1 ? " stays" : "s stay"} in To pick (not all parts picked).` : "", extra.length ? `Put back on the shelf: ${extra.join(", ")}.` : ""].filter(Boolean).join("\n");
+  overlay(`Send ${send.length} order${send.length === 1 ? "" : "s"} to Make?`, sub, false, false, { label: "Send to Make", closeLabel: "Not yet", run: async () => {
+    overlay("Saving…", "", false, true);
+    const at = new Date().toISOString();
+    try {
+      const r = await S.batchPick(send.map(({ o, plan }) => ({ orderId: o.id, picked: plan.parts.map((x) => ({ key: x.key, item_id: x.item_id, qty: x.qty, at })) })));
+      try { localStorage.removeItem(BT_KEY); } catch (e) {}
+      bt = { ids: [], counts: {}, seen: [], msg: null, started: "" };
+      const skipped = (r.skipped || []).map((x) => `#${x.number}: ${x.reason}`);
+      openOrders("to_pick");
+      overlay(`${r.moved.length} order${r.moved.length === 1 ? "" : "s"} sent to Make ✓`,
+        [r.moved.length ? `They're on the To make list on both tablets: ${r.moved.join(", ")}.` : "", skipped.length ? `Not sent: ${skipped.join("; ")}. Put their parts back.` : "", extra.length ? `Put back on the shelf: ${extra.join(", ")}.` : ""].filter(Boolean).join("\n"), !!skipped.length);
+    } catch (e) { overlay("Couldn't save the pick list", `${friendlyError(e)}\nYour counts are kept: try again.`, true); }
+  } });
+};
 
 /* ---------- Production (Payaz Stock's Production Floor tiles) ---------- */
 // The same tiles as the website. Tap one (e.g. Giving Station), choose how many and
