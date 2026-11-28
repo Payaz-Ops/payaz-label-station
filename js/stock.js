@@ -687,6 +687,15 @@ export const stock = {
   startMake(orderId, takeOver = false) { return this.ordersApi("start-make", { orderId, takeOver, device: this.deviceName }); },
   saveMake(orderId, stepsDone, opts = {}) { return this.ordersApi("save-make", { orderId, stepsDone, device: this.deviceName, ...opts }); },
   madeOrder(orderId) { return this.ordersApi("made", { orderId, device: this.deviceName }); },
+  /** Manual order (not from the website): { number, customer, town, note, lines: [{ product_id, name, qty, options: [{ key, value }] }] } */
+  addManualOrder(order) { return this.ordersApi("manual", { ...order, device: this.deviceName }); },
+  deleteManualOrder(orderId) { return this.ordersApi("manual-delete", { orderId }); },
+  /** Products on the shop (brought in on the website's Parts lists page). */
+  async wooProducts() {
+    init();
+    const snap = await getDocs(collection(db, "woo_products"));
+    return snap.docs.map((d) => d.data());
+  },
   /** Undo Made (before the Order Label is printed): parts back into stock, order back to To make. */
   undoMade(orderId) { return this.ordersApi("undo-made", { orderId, device: this.deviceName }); },
   /** An Order Label was printed: marks the website order with that number as done (if it was made). */

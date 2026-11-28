@@ -507,6 +507,24 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .o-step .why { display: block; font-size: 13px; font-weight: 700; color: var(--muted); margin-top: 2px; }
 .o-used { font-size: 15px; font-weight: 600; color: var(--muted); margin-top: 8px; border-top: 2px solid var(--line); padding-top: 8px; }
 
+/* ---------- manual order form ---------- */
+#morder.on { display: flex; gap: 18px; min-height: 0; }
+.o-mf { background: #fff; border: 3px solid var(--line); border-radius: var(--r); padding: 8px 14px; text-align: left; width: 100%; display: flex; flex-direction: column; }
+.o-mf .l { font-size: 13px; font-weight: 700; color: var(--muted); }
+.o-mf .v { font-size: 22px; font-weight: 900; color: var(--navy); min-height: 30px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.o-mf .v.ph { font-size: 17px; font-weight: 500; color: #b4bfcc; line-height: 30px; }
+.o-mline { background: #fff; border: 3px solid #c4e3a3; border-radius: var(--r); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+.o-mline .top { display: flex; align-items: center; gap: 10px; }
+.o-mline .nm { flex: 1; font-size: 19px; font-weight: 900; color: var(--navy); min-width: 0; }
+.o-mline .q { display: flex; align-items: center; gap: 6px; font-size: 20px; font-weight: 900; color: var(--navy); }
+.o-mline .q button, .o-mline .rm { width: 44px; height: 40px; background: #eef2f6; font-size: 22px; font-weight: 900; color: var(--navy); }
+.o-mline .ok { font-size: 13px; font-weight: 700; color: var(--muted); }
+.o-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.o-chip { border: 2px solid var(--line); background: #fff; border-radius: 99px; padding: 5px 12px; font-size: 14px; font-weight: 700; color: var(--navy); }
+.o-chip.on { background: #0E7C86; border-color: #0E7C86; color: #fff; }
+.o-prodbtn { background: #fff; border: 3px solid var(--line); border-radius: var(--r); padding: 10px 14px; text-align: left; width: 100%; font-size: 18px; font-weight: 800; color: var(--navy); display: flex; justify-content: space-between; gap: 10px; }
+.o-prodbtn small { font-size: 13px; font-weight: 700; color: var(--muted); }
+
 </style>
 </head>
 <body>
@@ -668,6 +686,7 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
       <button class="o-tab" data-otab="to_make">To make <b id="oCntMake">0</b></button>
       <button class="o-tab" data-otab="done">Done today <b id="oCntDone">0</b></button>
       <span class="o-hint" id="oHint">Oldest first</span>
+      <button class="chip" id="oManual">+ Manual order</button>
       <button class="chip primary" id="oBatch">&#129534; Pick list</button>
       <button class="chip" id="oRefresh">&#8635; Refresh</button>
     </div>
@@ -692,6 +711,24 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
     <div id="mkMsg"></div>
     <div class="o-parts" id="mkSteps"></div>
     <div class="o-btnrow"><button class="o-ghost" id="mkPause">Pause, finish later</button><button class="o-go" id="mkDone">Made</button></div>
+  </div>
+</section>
+
+<section id="morder" class="screen">
+  <div class="o-col" style="width:34%">
+    <div class="o-small" style="font-weight:700">NEW MANUAL ORDER</div>
+    <button class="o-mf" data-mf="mo_number"><span class="l">Order number</span><span class="v" id="moNumber"></span></button>
+    <button class="o-mf" data-mf="mo_customer"><span class="l">Customer / charity</span><span class="v" id="moCustomer"></span></button>
+    <button class="o-mf" data-mf="mo_town"><span class="l">Town (optional)</span><span class="v" id="moTown"></span></button>
+    <button class="o-mf" data-mf="mo_note"><span class="l">Note (optional)</span><span class="v" id="moNote"></span></button>
+    <div id="moMsg"></div>
+  </div>
+  <div class="o-col" style="flex:1">
+    <div class="o-small" style="font-weight:700">IN THIS ORDER</div>
+    <div class="o-parts" id="moLines" style="flex:1.2"></div>
+    <div class="o-tabs"><span class="o-small" style="font-weight:700">ADD A PRODUCT</span><button class="chip" data-mf="mo_search" id="moSearch">&#128269; Find a product</button></div>
+    <div class="o-parts" id="moProducts" style="flex:1"></div>
+    <div class="o-btnrow"><button class="o-ghost" id="moCancel">Cancel</button><button class="o-go" id="moSave">Add order</button></div>
   </div>
 </section>
 

@@ -1772,8 +1772,9 @@ $("#exportBtn").onclick = async () => {
 };
 // Search typing pop-up
 let searchTarget = "log", serialTyped = "";
-const typerValue = () => (searchTarget === "tabletname" ? settings.tabletName || "" : searchTarget === "offtaken" ? off.takenBy || "" : searchTarget === "offplace" ? off.place : searchTarget === "offserial" ? serialTyped : searchTarget === "dmgnote" ? dmg.note : searchTarget === "dmgserial" ? serialTyped : searchTarget === "spot" ? String(spot.count) : searchTarget === "location" ? locTyped : searchTarget === "bookref" ? bookRef : searchTarget === "serial" ? serialTyped : searchTarget === "count" ? String(takeCount) : searchTarget === "stock" ? stockSearch : search);
+const typerValue = () => (String(searchTarget).startsWith("mo_") ? moTyped(searchTarget) : searchTarget === "tabletname" ? settings.tabletName || "" : searchTarget === "offtaken" ? off.takenBy || "" : searchTarget === "offplace" ? off.place : searchTarget === "offserial" ? serialTyped : searchTarget === "dmgnote" ? dmg.note : searchTarget === "dmgserial" ? serialTyped : searchTarget === "spot" ? String(spot.count) : searchTarget === "location" ? locTyped : searchTarget === "bookref" ? bookRef : searchTarget === "serial" ? serialTyped : searchTarget === "count" ? String(takeCount) : searchTarget === "stock" ? stockSearch : search);
 const typerSet = (v) => {
+  if (String(searchTarget).startsWith("mo_")) return moSet(searchTarget, v);
   if (searchTarget === "offplace") { off.place = v.slice(0, 60); drawTake(); return; }
   if (searchTarget === "tabletname") { saveSettings({ tabletName: v.slice(0, 30) }); drawThisTablet(); return; }
   if (searchTarget === "offtaken") { off.takenBy = v.slice(0, 60); drawTake(); return; }
@@ -1816,6 +1817,7 @@ $("#backBtn").onclick = async () => {
   if ($("#pick").classList.contains("on")) return pausePick();
   if ($("#batch").classList.contains("on")) return openOrders();
   if ($("#make").classList.contains("on")) return pauseMake();
+  if ($("#morder").classList.contains("on")) return openOrders();
   home();
 };
 $("#setBtn").onclick = openSettings;
@@ -1948,7 +1950,7 @@ function drawOrders() {
       : o.stage === "to_make" ? `Picked by ${first(o.picked_by)}, ${dayMonth(o.picked_by && o.picked_by.at)}`
       : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;
     return `<button class="o-row" data-oid="${esc(o.id)}"><div class="n">#${esc(o.number)}</div><div class="c">${esc(o.customer || "(no name)")}</div><span class="o-st ${st.cls}">${esc(st.text)}</span>` +
-      `<div class="p">${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
+      `<div class="p">${o.source === "manual" ? "<b style=\"color:#0E7C86\">Manual \u00b7</b> " : ""}${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
   }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? "No website orders finished today yet." : "No website orders waiting to be picked."}</div>`;
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
@@ -1957,6 +1959,7 @@ function drawOrders() {
     if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. Print its Order Label next.`, false, false,
       { label: "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Undo Made", run: () => undoMadeFlow(o) } });
     if (o.stage === "to_make") return openMake(o);
+    if (o.source === "manual" && !pickedQty(o) && !busyOther(o.picking)) return manualMenu(o);
     openPick(o);
   }));
 }
@@ -2374,6 +2377,86 @@ $("#btDone").onclick = () => {
     } catch (e) { overlay("Couldn't save the pick list", `${friendlyError(e)}\nYour counts are kept: try again.`, true); }
   } });
 };
+
+/* ---------- manual orders: added here, then picked, made and labelled like website orders ---------- */
+let mo = { number: "", customer: "", town: "", note: "", search: "", lines: [], products: [], msg: null };
+function moTyped(t) { return t === "mo_number" ? mo.number : t === "mo_customer" ? mo.customer : t === "mo_town" ? mo.town : t === "mo_note" ? mo.note : mo.search; }
+function moSet(t, v) {
+  if (t === "mo_number") mo.number = v.toUpperCase().replace(/\s+/g, "").slice(0, 20);
+  else if (t === "mo_customer") mo.customer = v.slice(0, 80);
+  else if (t === "mo_town") mo.town = v.slice(0, 40);
+  else if (t === "mo_note") mo.note = v.slice(0, 200);
+  else mo.search = v.slice(0, 40);
+  drawManual();
+}
+async function openManual() {
+  mo = { number: "", customer: "", town: "", note: "", search: "", lines: [], products: [], msg: ["info", "Fill in the order, then add its products.", ""] };
+  $("#hdrTitle").textContent = "Manual order"; show("morder"); poke();
+  drawManual();
+  try {
+    const woo = await S.wooProducts().catch(() => []);
+    const m = new Map();
+    const add = (id, name) => { if (!m.has(id)) m.set(id, { product_id: id, name, options: new Map() }); return m.get(id); };
+    for (const w of woo) { const p = add(Number(w.id), w.name); (w.attributes || []).forEach((a) => { const s = p.options.get(a.name) || new Set(); (a.options || []).forEach((x) => s.add(x)); p.options.set(a.name, s); }); }
+    Object.values(oData.recipes || {}).forEach((r) => { const p = add(Number(r.product_id), r.name); (r.options || []).forEach((o) => { const s = p.options.get(o.key) || new Set(); s.add(o.value); p.options.set(o.key, s); }); });
+    mo.products = [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
+  } catch (e) {}
+  drawManual();
+}
+$("#oManual").onclick = () => openManual();
+document.querySelectorAll("#morder [data-mf]").forEach((b) => (b.onclick = () => { searchTarget = b.dataset.mf; drawTyper(); $("#typer").classList.add("on"); poke(); }));
+function drawManual() {
+  const val = (id, v, ph) => { const e = $(id); e.textContent = v || ph; e.classList.toggle("ph", !v); };
+  val("#moNumber", mo.number, "Tap to type, e.g. RR123456"); val("#moCustomer", mo.customer, "Tap to type the name");
+  val("#moTown", mo.town, "Tap to type"); val("#moNote", mo.note, "Tap to type");
+  $("#moMsg").innerHTML = mo.msg ? `<div class="o-msg ${mo.msg[0]}">${esc(mo.msg[1])}${mo.msg[2] ? `<small>${esc(mo.msg[2])}</small>` : ""}</div>` : "";
+  $("#moLines").innerHTML = mo.lines.length ? mo.lines.map((l, i) => {
+    const p = mo.products.find((x) => x.product_id === l.product_id), keys = p ? [...p.options.keys()] : [];
+    const plan = planOrder({ lines: [{ id: 1, product_id: l.product_id, name: l.name, qty: l.qty, options: Object.entries(l.opts).map(([key, value]) => ({ key, value })) }] }, oData.recipes);
+    return `<div class="o-mline"><div class="top"><div class="nm">${esc(l.name)}</div><div class="q"><button data-mq="${i}" data-d="-1">−</button>${l.qty}<button data-mq="${i}" data-d="1">+</button></div><button class="rm" data-mrm="${i}" aria-label="Remove">✕</button></div>` +
+      keys.map((k) => `<div class="o-chips"><span class="ok">${esc(k)}:</span>${[...p.options.get(k)].map((v) => `<button class="o-chip ${l.opts[k] === v ? "on" : ""}" data-mo="${i}" data-k="${esc(k)}" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div>`).join("") +
+      `<div class="ok">${plan.missing.length ? "⚠ No parts list for this product yet: it can't be picked until one is set on the website." : plan.parts.length ? `To pick: ${plan.parts.map((x) => `${x.qty} × ${(itemOf(x.item_id) || { name: "deleted item" }).name}`).join(", ")}` : "Nothing to pick"}</div></div>`;
+  }).join("") : `<div class="o-empty">No products yet. Tap one below to add it.</div>`;
+  const q = mo.search.trim().toLowerCase();
+  const list = mo.products.filter((p) => !q || p.name.toLowerCase().includes(q));
+  $("#moSearch").textContent = mo.search ? `\u{1F50D} ${mo.search}` : "\u{1F50D} Find a product";
+  $("#moProducts").innerHTML = list.length ? list.map((p) => `<button class="o-prodbtn" data-mp="${p.product_id}"><span>${esc(p.name)}</span><small>${oData.recipes[String(p.product_id)] ? "parts set" : "no parts list"}</small></button>`).join("")
+    : `<div class="o-empty">${mo.products.length ? "No products match." : "No products yet. A manager can bring them in on the website: Website orders > Parts lists."}</div>`;
+  $("#moProducts").querySelectorAll("[data-mp]").forEach((b) => (b.onclick = () => {
+    const p = mo.products.find((x) => x.product_id === Number(b.dataset.mp));
+    mo.lines.push({ product_id: p.product_id, name: p.name, qty: 1, opts: {} });
+    mo.msg = p.options.size ? ["info", `Added ${p.name}.`, "Tap its options above."] : ["ok", `Added ${p.name}.`, ""];
+    drawManual(); poke();
+  }));
+  $("#moLines").querySelectorAll("[data-mq]").forEach((b) => (b.onclick = () => { const l = mo.lines[+b.dataset.mq]; l.qty = Math.max(1, Math.min(99, l.qty + Number(b.dataset.d))); drawManual(); poke(); }));
+  $("#moLines").querySelectorAll("[data-mrm]").forEach((b) => (b.onclick = () => { mo.lines.splice(+b.dataset.mrm, 1); drawManual(); poke(); }));
+  $("#moLines").querySelectorAll("[data-mo]").forEach((b) => (b.onclick = () => {
+    const l = mo.lines[+b.dataset.mo], k = b.dataset.k, v = b.dataset.v;
+    if (l.opts[k] === v) delete l.opts[k]; else l.opts[k] = v;
+    drawManual(); poke();
+  }));
+  $("#moSave").disabled = !mo.number || !mo.customer || !mo.lines.length;
+}
+$("#moCancel").onclick = () => openOrders();
+$("#moSave").onclick = async () => {
+  if ($("#moSave").disabled) return;
+  overlay("Adding the order…", "", false, true);
+  try {
+    const r = await S.addManualOrder({ number: mo.number, customer: mo.customer, town: mo.town, note: mo.note,
+      lines: mo.lines.map((l) => ({ product_id: l.product_id, name: l.name, qty: l.qty, options: Object.entries(l.opts).map(([key, value]) => ({ key, value })) })) });
+    openOrders("to_pick"); loadOrders(false);
+    overlay(`Order ${r.order.number} added ✓`, "It's on the To pick list on both tablets. Pick, make and label it like a website order.");
+  } catch (e) { overlay("Couldn't add the order", friendlyError(e), true); }
+};
+function manualMenu(o) {
+  overlay(`Manual order #${o.number}`, `Added by ${(o.created_by && o.created_by.name) || "?"}. Pick it, or delete it if it was added by mistake.`, false, false, {
+    label: "Pick it", closeLabel: "Cancel", run: () => openPick(o),
+    second: { label: "Delete order", run: () => overlay(`Delete manual order #${o.number}?`, "It comes off the Orders list on both tablets. Nothing has been picked for it.", true, false, { label: "Delete", closeLabel: "Keep it", run: async () => {
+      overlay("Deleting…", "", false, true);
+      try { await S.deleteManualOrder(o.id); loadOrders(false); overlay(`Order #${o.number} deleted`, ""); } catch (e) { overlay("Couldn't delete it", friendlyError(e), true); }
+    } }) },
+  });
+}
 
 /* ---------- Production (Payaz Stock's Production Floor tiles) ---------- */
 // The same tiles as the website. Tap one (e.g. Giving Station), choose how many and
