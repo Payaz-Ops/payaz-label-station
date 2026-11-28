@@ -1884,7 +1884,7 @@ async function refreshOrderCounts() {
 }
 $("#goOrders").onclick = () => openOrders();
 document.querySelectorAll("[data-otab]").forEach((b) => (b.onclick = () => { oTab = b.dataset.otab; drawOrders(); poke(); }));
-$("#oRefresh").onclick = () => loadOrders(true);
+$("#oRefresh").onclick = () => loadOrders(true, true);
 
 function openOrders(tab) {
   if (tab) oTab = tab;
@@ -1893,12 +1893,12 @@ function openOrders(tab) {
   clearInterval(oTimer);
   oTimer = setInterval(() => { if ($("#orders").classList.contains("on")) loadOrders(false); else clearInterval(oTimer); }, 60000);
 }
-async function loadOrders(showLoading) {
+async function loadOrders(showLoading, force = false) {
   if (oBusy) return;
   oBusy = true;
   if (showLoading) overlay("Loading orders…", "", false, true);
   try {
-    await Promise.race([S.syncOrders(), new Promise((r) => setTimeout(r, 15000))]);
+    await Promise.race([S.syncOrders(force), new Promise((r) => setTimeout(r, 15000))]);
     const [orders, recipes, done] = await Promise.all([S.webOrders(), S.orderRecipes(), S.ordersDoneToday().catch(() => []), S.items.length ? null : S.refresh()]);
     oData = { orders: [...orders.filter((o) => o.stage !== "done"), ...done], recipes, loaded: true };
     if (showLoading) hideOverlay();
@@ -1938,7 +1938,7 @@ function drawOrders() {
   $("#oCntMake").textContent = oData.orders.filter((o) => tabOf(o) === "to_make").length;
   $("#oCntDone").textContent = oData.orders.filter((o) => o.stage === "done").length;
   document.querySelectorAll("[data-otab]").forEach((b) => b.classList.toggle("on", b.dataset.otab === oTab));
-  $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : oTab === "done" ? "Order Label printed today" : "Oldest first · new orders appear automatically";
+  $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : oTab === "done" ? "Order Label printed today" : "Oldest first · tap Refresh for the newest orders";
   const nb = oData.loaded ? batchEligible().length : 0;
   $("#oBatch").textContent = `\u{1F9FE} Pick list${nb ? ` (${nb} order${nb === 1 ? "" : "s"})` : ""}`;
   $("#oBatch").style.display = oTab === "to_pick" ? "" : "none";

@@ -678,8 +678,9 @@ export const stock = {
     snap.forEach((d) => { const r = d.data(); m[String(r.product_id)] = r; });
     return m;
   },
-  /** Ask Payaz Stock to bring in new orders from the website (at most about once a minute). */
-  syncOrders() { return this.ordersApi("sync").catch(() => null); },
+  /** Ask Payaz Stock to bring in new orders from the website: automatically at most once an
+   *  hour; force (the Refresh button) checks straight away. */
+  syncOrders(force = false) { return this.ordersApi("sync", { force }).catch(() => null); },
   startPick(orderId, takeOver = false) { return this.ordersApi("start-pick", { orderId, takeOver, device: this.deviceName }); },
   savePick(orderId, picked, opts = {}) { return this.ordersApi("save-pick", { orderId, picked, device: this.deviceName, ...opts }); },
   /** Combined pick list: orders = [{ orderId, picked }]. Returns { moved: [numbers], skipped: [{ number, reason }] }. */
