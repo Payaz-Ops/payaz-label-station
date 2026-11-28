@@ -687,6 +687,8 @@ export const stock = {
   startMake(orderId, takeOver = false) { return this.ordersApi("start-make", { orderId, takeOver, device: this.deviceName }); },
   saveMake(orderId, stepsDone, opts = {}) { return this.ordersApi("save-make", { orderId, stepsDone, device: this.deviceName, ...opts }); },
   madeOrder(orderId) { return this.ordersApi("made", { orderId, device: this.deviceName }); },
+  /** Undo Made (before the Order Label is printed): parts back into stock, order back to To make. */
+  undoMade(orderId) { return this.ordersApi("undo-made", { orderId, device: this.deviceName }); },
   /** An Order Label was printed: marks the website order with that number as done (if it was made). */
   labelledOrder(number, sumup, tablet) { return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }); },
   /** Website orders whose Order Label was printed today. */

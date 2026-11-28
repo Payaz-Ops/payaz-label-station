@@ -1915,6 +1915,7 @@ function orderStatus(o) {
   if (o.stage === "to_make") {
     if (busyOther(o.making)) return { cls: "busy", text: `${o.making.name.split(" ")[0]} is making${o.making.device ? ` (${o.making.device})` : ""}`, plan };
     const n = (o.steps_done || []).length;
+    if (n && n >= plan.steps.length) return { cls: "busy", text: "Steps done: tap Made", plan };
     return n ? { cls: "busy", text: `Started: ${Math.min(n, plan.steps.length)} of ${plan.steps.length} steps`, plan } : { cls: "go", text: "Ready to make", plan };
   }
   if (plan.missing.length) return { cls: "bad", text: `Parts not set: ${plan.missing[0]}`, plan, missing: true };
@@ -1953,7 +1954,9 @@ function drawOrders() {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
     if (!o) return;
     if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}`);
-    if (o.stage === "to_make" || o.stage === "to_label") return openMake(o);
+    if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. Print its Order Label next.`, false, false,
+      { label: "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Undo Made", run: () => undoMadeFlow(o) } });
+    if (o.stage === "to_make") return openMake(o);
     openPick(o);
   }));
 }
@@ -2040,7 +2043,7 @@ $("#mkDone").onclick = () => {
   } });
 };
 /** Open the Order Label with the website order's number filled in, ready to scan its card reader and tablet. */
-function openOrderLabelFor(o, note = "") {
+function openOrderLabelFor(o, note = "", quiet = false) {
   const serialParts = Object.keys(sumByItem(o.picked || [])).map(itemOf).filter((it) => it && it.tracking_type === "serial");
   const reader = serialParts.some((it) => /reader|sumup|stripe|wisepad|solo/i.test(`${it.category} ${it.name}`));
   const tab = serialParts.some((it) => /tablet|lenovo|tab\b/i.test(`${it.category} ${it.name}`));
@@ -2050,7 +2053,23 @@ function openOrderLabelFor(o, note = "") {
   setActive(reader ? "sumup" : tab ? "tablet" : "sumup");
   render();
   const what = [reader ? "the card reader" : "", tab ? "the tablet" : ""].filter(Boolean).join(" and ");
-  overlay(`#${o.number} made ✓`, `${what ? `Now scan ${what} going in this box, then press PRINT.` : "Press PRINT for its Order Label."}${note ? `\n\n${note}` : ""}`, !!note);
+  if (quiet) return;
+  overlay(`#${o.number} made ✓`, `${what ? `Now scan ${what} going in this box, then press PRINT.` : "Press PRINT for its Order Label."}${note ? `\n\n${note}` : ""}`, !!note,
+    false, { label: "Undo Made", closeLabel: "OK", run: () => undoMadeFlow(o) });
+}
+/** Undo Made: the parts go back into stock and the order goes back to To make (before its label is printed). */
+function undoMadeFlow(o) {
+  const parts = Object.entries(sumByItem(o.picked || [])).filter(([id]) => !(itemOf(id) && itemOf(id).tracking_type === "serial"));
+  const list = parts.map(([id, q]) => `${q} × ${(itemOf(id) || { name: "deleted item" }).name}`).join(", ");
+  overlay(`Undo Made for #${o.number}?`, `${list ? `The parts go back into stock: ${list}.\n` : ""}The order goes back to To make, with its ticked steps kept.`, true, false, { label: "Undo Made", closeLabel: "Keep it made", run: async () => {
+    overlay("Undoing…", "", false, true);
+    try {
+      await S.undoMade(o.id);
+      vals.order = ""; vals.sumup = ""; vals.tablet = ""; Object.keys(serialInfo).forEach((k) => (serialInfo[k] = null));
+      openOrders("to_make"); loadOrders(false);
+      overlay(`Made undone for #${o.number} ✓`, "Its parts are back in stock and it's on the To make list again.");
+    } catch (e) { overlay("Couldn't undo Made", friendlyError(e), true); }
+  } });
 }
 
 /* ---------- picking one order ---------- */
