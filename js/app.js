@@ -86,6 +86,7 @@ function home() {
   copies = 1;
   $("#hdrTitle").textContent = "Label Station";
   if (pk.order) { const o = pk.order; pk.order = null; S.savePick(o.id, pk.picked, { pause: true }).catch(() => {}); }
+  if (mk.order) { const o = mk.order; mk.order = null; S.saveMake(o.id, [...mk.done], { pause: true }).catch(() => {}); }
   show("home");
   refreshAlerts();
   refreshOrderCounts();
@@ -594,6 +595,7 @@ async function printNow() {
     ? { name: vals.name, location: vals.location, code: vals.code }
     : { order: vals.order, sumup: vals.sumup, tablet: vals.tablet };
   if (!(await doPrint(printKind(), values, copies, MODES[mode].logged))) return;
+  if (mode === "order") markWebOrderLabelled(values);
   if (mode === "order" && (values.sumup || values.tablet) && values.order) {
     overlay("Printed ✓", "Recording in Payaz Stock…", false, true);
     const r = await recordDispatch(values);
@@ -606,6 +608,11 @@ async function printNow() {
     overlay("Printed ✓", r.done.join("\n") || "Added to the log", false, true);
   }
   setTimeout(() => { hideOverlay(); home(); }, 1200);
+}
+/** After an Order Label is printed: a website order with that number that was made is now done. */
+function markWebOrderLabelled(values) {
+  if (!values.order || !S.person) return;
+  S.labelledOrder(String(values.order).trim(), values.sumup || "", values.tablet || "").then(() => { oData.loaded && loadOrders(false); }).catch(() => {});
 }
 $("#clearBtn").onclick = () => { vals[active] = ""; if (active in serialInfo) serialInfo[active] = null; render(); };
 $("#cMinus").onclick = () => { copies = Math.max(1, copies - 1); render(); };
@@ -1808,6 +1815,7 @@ $("#backBtn").onclick = async () => {
   if ($("#stock").classList.contains("on")) return leaveToHome();
   if ($("#pick").classList.contains("on")) return pausePick();
   if ($("#batch").classList.contains("on")) return openOrders();
+  if ($("#make").classList.contains("on")) return pauseMake();
   home();
 };
 $("#setBtn").onclick = openSettings;
@@ -1869,7 +1877,7 @@ async function refreshOrderCounts() {
     await Promise.race([S.syncOrders(), new Promise((r) => setTimeout(r, 8000))]);
     const list = await S.webOrders();
     $("#hoPick").textContent = list.filter((o) => o.stage === "to_pick").length;
-    $("#hoMake").textContent = list.filter((o) => o.stage === "to_make").length;
+    $("#hoMake").textContent = list.filter((o) => o.stage === "to_make" || o.stage === "to_label").length;
   } catch (e) { $("#hoPick").textContent = "–"; $("#hoMake").textContent = "–"; }
 }
 $("#goOrders").onclick = () => openOrders();
@@ -1889,20 +1897,29 @@ async function loadOrders(showLoading) {
   if (showLoading) overlay("Loading orders…", "", false, true);
   try {
     await Promise.race([S.syncOrders(), new Promise((r) => setTimeout(r, 15000))]);
-    const [orders, recipes] = await Promise.all([S.webOrders(), S.orderRecipes(), S.items.length ? null : S.refresh()]);
-    oData = { orders, recipes, loaded: true };
+    const [orders, recipes, done] = await Promise.all([S.webOrders(), S.orderRecipes(), S.ordersDoneToday().catch(() => []), S.items.length ? null : S.refresh()]);
+    oData = { orders: [...orders.filter((o) => o.stage !== "done"), ...done], recipes, loaded: true };
     if (showLoading) hideOverlay();
   } catch (e) {
     if (showLoading) overlay("Couldn't load the orders", friendlyError(e), true);
   } finally { oBusy = false; drawOrders(); }
 }
 function pickedQty(o) { return (o.picked || []).reduce((n, x) => n + (x.qty || 0), 0); }
+const tabOf = (o) => (o.stage === "to_label" ? "to_make" : o.stage);
+const busyOther = (p) => p && p.uid !== (S.user && S.user.uid) && Date.now() - Date.parse(p.at) < PICK_STALE;
+const timeOf = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "");
 function orderStatus(o) {
   const plan = planOrder(o, oData.recipes);
-  if (o.stage === "to_make") return { cls: "ok", text: "All parts picked", plan };
+  if (o.stage === "done") return { cls: "ok", text: `Done ✓ label printed ${timeOf(o.label && o.label.at)}`, plan };
+  if (o.stage === "to_label") return { cls: "ok", text: "Made: print its Order Label", plan };
+  if (o.stage === "to_make") {
+    if (busyOther(o.making)) return { cls: "busy", text: `${o.making.name.split(" ")[0]} is making${o.making.device ? ` (${o.making.device})` : ""}`, plan };
+    const n = (o.steps_done || []).length;
+    return n ? { cls: "busy", text: `Started: ${Math.min(n, plan.steps.length)} of ${plan.steps.length} steps`, plan } : { cls: "go", text: "Ready to make", plan };
+  }
   if (plan.missing.length) return { cls: "bad", text: `Parts not set: ${plan.missing[0]}`, plan, missing: true };
   const p = o.picking;
-  if (p && p.uid !== (S.user && S.user.uid) && Date.now() - Date.parse(p.at) < PICK_STALE) return { cls: "busy", text: `${p.name.split(" ")[0]} is picking${p.device ? ` (${p.device})` : ""}`, plan };
+  if (busyOther(p)) return { cls: "busy", text: `${p.name.split(" ")[0]} is picking${p.device ? ` (${p.device})` : ""}`, plan };
   const short = plan.parts.find((x) => { const it = itemOf(x.item_id); return !it || onSite(it) < x.qty; });
   const total = plan.parts.reduce((n, x) => n + x.qty, 0), done = pickedQty(o);
   if (done > 0) return { cls: "busy", text: `Started: ${Math.min(done, total)} of ${total} picked`, plan };
@@ -1910,27 +1927,130 @@ function orderStatus(o) {
   if (!plan.parts.length) return { cls: "go", text: "Nothing to pick", plan };
   return { cls: "go", text: "Ready to pick", plan };
 }
+const first = (p) => (p && p.name ? esc(p.name.split(" ")[0]) : "?");
 function drawOrders() {
-  const list = oData.orders.filter((o) => o.stage === oTab).sort((a, b) => (a.date_created || "").localeCompare(b.date_created || ""));
+  const list = oData.orders.filter((o) => tabOf(o) === oTab)
+    .sort((a, b) => oTab === "done" ? ((b.label && b.label.at) || "").localeCompare((a.label && a.label.at) || "") : (a.date_created || "").localeCompare(b.date_created || ""));
   $("#oCntPick").textContent = oData.orders.filter((o) => o.stage === "to_pick").length;
-  $("#oCntMake").textContent = oData.orders.filter((o) => o.stage === "to_make").length;
+  $("#oCntMake").textContent = oData.orders.filter((o) => tabOf(o) === "to_make").length;
+  $("#oCntDone").textContent = oData.orders.filter((o) => o.stage === "done").length;
   document.querySelectorAll("[data-otab]").forEach((b) => b.classList.toggle("on", b.dataset.otab === oTab));
-  $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : "Oldest first · new orders appear automatically";
+  $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : oTab === "done" ? "Order Label printed today" : "Oldest first · new orders appear automatically";
   const nb = oData.loaded ? batchEligible().length : 0;
   $("#oBatch").textContent = `\u{1F9FE} Pick list${nb ? ` (${nb} order${nb === 1 ? "" : "s"})` : ""}`;
   $("#oBatch").style.display = oTab === "to_pick" ? "" : "none";
   if (!oData.loaded) { $("#oList").innerHTML = `<div class="o-empty">Loading…</div>`; return; }
   $("#oList").innerHTML = list.length ? list.map((o) => {
     const st = orderStatus(o), age = daysOld(o.date_created);
-    const right = o.stage === "to_make" && o.picked_by ? `Picked by ${esc(o.picked_by.name.split(" ")[0])}, ${dayMonth(o.picked_by.at)}` : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;
+    const right = o.stage === "done" ? `Picked by ${first(o.picked_by)} · made by ${first(o.made_by)}${o.label && o.label.sumup ? ` · reader ${esc(o.label.sumup)}` : ""}`
+      : o.stage === "to_label" ? `Made by ${first(o.made_by)}, ${timeOf(o.made_by && o.made_by.at)}`
+      : o.stage === "to_make" ? `Picked by ${first(o.picked_by)}, ${dayMonth(o.picked_by && o.picked_by.at)}`
+      : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;
     return `<button class="o-row" data-oid="${esc(o.id)}"><div class="n">#${esc(o.number)}</div><div class="c">${esc(o.customer || "(no name)")}</div><span class="o-st ${st.cls}">${esc(st.text)}</span>` +
       `<div class="p">${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
-  }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : "No website orders waiting to be picked."}</div>`;
+  }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? "No website orders finished today yet." : "No website orders waiting to be picked."}</div>`;
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
-    if (o && o.stage === "to_make") return overlay(`Order #${o.number} is ready to make`, "Making orders on the tablet comes in the next update. For now, build it as normal and print its Order Label.");
+    if (!o) return;
+    if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}`);
+    if (o.stage === "to_make" || o.stage === "to_label") return openMake(o);
     openPick(o);
   }));
+}
+/** The order on the left of the pick and make screens. */
+function orderCardHtml(o, extra = "") {
+  return `<div class="o-card"><div class="o-num">#${esc(o.number)}</div><div class="o-cust" style="margin-top:6px">${esc(o.customer || "")}</div>` +
+    `<div class="o-small">${esc([o.town, o.shipping_method, `ordered ${dayMonth(o.date_created)}`].filter(Boolean).join(" · "))}</div>` +
+    (o.lines || []).map((l) => `<div class="o-prod">${esc(l.name)} × ${l.qty}</div>` + l.options.map((x) => `<div class="o-opt"><b>${esc(x.key)}:</b> ${esc(x.value)}</div>`).join("")).join("") +
+    (o.customer_note ? `<div class="o-note">Note: ${esc(o.customer_note)}</div>` : "") + extra + `</div>`;
+}
+
+/* ---------- making one order ---------- */
+let mk = { order: null, steps: [], done: [], msg: null, saveTimer: null, saving: null };
+async function openMake(o, takeOver = false) {
+  overlay(`Opening #${o.number}…`, "", false, true);
+  let r;
+  try { r = await S.startMake(o.id, takeOver); }
+  catch (e) {
+    if (e.code === "busy") return overlay(friendlyError(e), "Only take over if they've stopped. The steps they've ticked are kept.", true, false, { label: "Take over", run: () => openMake(o, true), closeLabel: "Leave it" });
+    if (e.code === "moved") { loadOrders(false); return overlay(friendlyError(e), "", true); }
+    return overlay("Couldn't open the order", friendlyError(e), true);
+  }
+  hideOverlay();
+  if (r.order.stage === "to_label") return openOrderLabelFor(r.order);
+  mk.order = r.order;
+  mk.steps = planOrder(r.order, oData.recipes).steps.map((x) => ({ ...x, key: `${x.line_id}|${x.why}|${x.text}` }));
+  const keys = new Set(mk.steps.map((x) => x.key));
+  mk.done = (r.order.steps_done || []).filter((k) => keys.has(k));
+  mk.msg = mk.steps.length ? ["info", `Build #${r.order.number}, ticking each step as you go.`, "The parts picked for it are in its tray."] : ["info", "No build steps are set for this product.", "Build it as normal, then tap Made."];
+  $("#hdrTitle").textContent = `Making #${r.order.number}`; show("make"); poke();
+  drawMake();
+}
+function drawMake() {
+  const o = mk.order;
+  if (!o) return;
+  const parts = sumByItem(o.picked || []);
+  const used = Object.entries(parts).map(([id, q]) => `${q} × ${esc((itemOf(id) || { name: "deleted item" }).name)}`).join(", ");
+  $("#mkLeft").innerHTML = orderCardHtml(o, used ? `<div class="o-used"><b>Picked for it:</b> ${used}</div>` : "");
+  const n = mk.done.length, total = mk.steps.length;
+  $("#mkProg").innerHTML = total ? `Build steps · ${n} of ${total} done <div class="o-bar"><i style="width:${(n / total) * 100}%"></i></div>` : "No build steps set";
+  $("#mkMsg").innerHTML = mk.msg ? `<div class="o-msg ${mk.msg[0]}">${esc(mk.msg[1])}${mk.msg[2] ? `<small>${esc(mk.msg[2])}</small>` : ""}</div>` : "";
+  $("#mkSteps").innerHTML = mk.steps.map((x, i) => {
+    const d = mk.done.includes(x.key);
+    return `<button class="o-step ${d ? "done" : ""}" data-step="${i}"><div class="bx">${d ? "✓" : ""}</div><div><span class="tx">${esc(x.text)}</span><span class="why">${esc(x.why)}</span></div></button>`;
+  }).join("");
+  $("#mkSteps").querySelectorAll("[data-step]").forEach((b) => (b.onclick = () => {
+    const k = mk.steps[+b.dataset.step].key;
+    mk.done = mk.done.includes(k) ? mk.done.filter((x) => x !== k) : [...mk.done, k];
+    mk.msg = mk.done.length === mk.steps.length ? ["ok", "All steps done.", "Tap Made, then print the Order Label."] : null;
+    drawMake(); poke(); queueMakeSave();
+  }));
+  const left = total - n;
+  $("#mkDone").disabled = left > 0;
+  $("#mkDone").textContent = left > 0 ? `Tick ${left} more step${left === 1 ? "" : "s"}` : "Made ✓ Next: Order Label";
+}
+function queueMakeSave() { clearTimeout(mk.saveTimer); mk.saveTimer = setTimeout(() => saveMakeNow({}).catch(() => {}), 700); }
+function saveMakeNow(opts, o = mk.order) {
+  clearTimeout(mk.saveTimer);
+  if (!o) return Promise.resolve();
+  const done = [...mk.done];
+  mk.saving = (mk.saving || Promise.resolve()).catch(() => {}).then(() => S.saveMake(o.id, done, opts));
+  return mk.saving;
+}
+async function pauseMake() {
+  const o = mk.order;
+  mk.order = null;
+  if (o) { overlay("Saving…", "", false, true); try { await saveMakeNow({ pause: true }, o); hideOverlay(); } catch (e) { overlay("Couldn't save", friendlyError(e), true); } }
+  loadOrders(false); openOrders("to_make");
+}
+$("#mkPause").onclick = () => pauseMake();
+$("#mkDone").onclick = () => {
+  const o = mk.order;
+  if (!o || $("#mkDone").disabled) return;
+  const parts = Object.entries(sumByItem(o.picked || [])).filter(([id]) => !(itemOf(id) && itemOf(id).tracking_type === "serial"));
+  const list = parts.map(([id, q]) => `${q} × ${(itemOf(id) || { name: "deleted item" }).name}`).join(", ");
+  overlay(`Mark #${o.number} as made?`, `${list ? `This takes these parts off stock: ${list}.\n` : ""}Tablets and card readers come off stock when you print the Order Label next.`, false, false, { label: "Made ✓", closeLabel: "Not yet", run: async () => {
+    overlay("Saving…", "", false, true);
+    try {
+      await saveMakeNow({}, o).catch(() => {});
+      const r = await S.madeOrder(o.id);
+      mk.order = null;
+      openOrderLabelFor(o, r.short && r.short.length ? `Stock record was short, so less came off: ${r.short.join("; ")}. Tell a manager.` : "");
+    } catch (e) { overlay("Couldn't mark it made", friendlyError(e), true); }
+  } });
+};
+/** Open the Order Label with the website order's number filled in, ready to scan its card reader and tablet. */
+function openOrderLabelFor(o, note = "") {
+  const serialParts = Object.keys(sumByItem(o.picked || [])).map(itemOf).filter((it) => it && it.tracking_type === "serial");
+  const reader = serialParts.some((it) => /reader|sumup|stripe|wisepad|solo/i.test(`${it.category} ${it.name}`));
+  const tab = serialParts.some((it) => /tablet|lenovo|tab\b/i.test(`${it.category} ${it.name}`));
+  openMode("order");
+  vals.order = String(o.number); vals.sumup = ""; vals.tablet = "";
+  Object.keys(serialInfo).forEach((k) => (serialInfo[k] = null));
+  setActive(reader ? "sumup" : tab ? "tablet" : "sumup");
+  render();
+  const what = [reader ? "the card reader" : "", tab ? "the tablet" : ""].filter(Boolean).join(" and ");
+  overlay(`#${o.number} made ✓`, `${what ? `Now scan ${what} going in this box, then press PRINT.` : "Press PRINT for its Order Label."}${note ? `\n\n${note}` : ""}`, !!note);
 }
 
 /* ---------- picking one order ---------- */
@@ -1962,10 +2082,7 @@ const rowLeft = (row) => Math.max(0, row.qty - rowDone(row));
 function drawPick() {
   const o = pk.order;
   if (!o) return;
-  $("#pkLeft").innerHTML = `<div class="o-card"><div class="o-num">#${esc(o.number)}</div><div class="o-cust" style="margin-top:6px">${esc(o.customer || "")}</div>` +
-    `<div class="o-small">${esc([o.town, o.shipping_method, `ordered ${dayMonth(o.date_created)}`].filter(Boolean).join(" · "))}</div>` +
-    (o.lines || []).map((l) => `<div class="o-prod">${esc(l.name)} × ${l.qty}</div>` + l.options.map((x) => `<div class="o-opt"><b>${esc(x.key)}:</b> ${esc(x.value)}</div>`).join("")).join("") +
-    (o.customer_note ? `<div class="o-note">Note: ${esc(o.customer_note)}</div>` : "") + `</div>`;
+  $("#pkLeft").innerHTML = orderCardHtml(o);
   const total = pk.rows.reduce((n, x) => n + x.qty, 0), done = pk.rows.reduce((n, x) => n + Math.min(x.qty, rowDone(x)), 0);
   $("#pkProg").innerHTML = `${done} of ${total} picked <div class="o-bar"><i style="width:${total ? (done / total) * 100 : 100}%"></i></div>${pk.unsaved ? `<span style="color:#b3263a;font-size:14px">Not saved yet (no internet?)</span>` : ""}`;
   $("#pkMsg").innerHTML = pk.msg ? `<div class="o-msg ${pk.msg[0]}">${esc(pk.msg[1])}${pk.msg[2] ? `<small>${esc(pk.msg[2])}</small>` : ""}</div>` : "";

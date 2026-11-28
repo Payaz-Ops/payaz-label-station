@@ -684,6 +684,18 @@ export const stock = {
   savePick(orderId, picked, opts = {}) { return this.ordersApi("save-pick", { orderId, picked, device: this.deviceName, ...opts }); },
   /** Combined pick list: orders = [{ orderId, picked }]. Returns { moved: [numbers], skipped: [{ number, reason }] }. */
   batchPick(orders) { return this.ordersApi("batch-pick", { orders, device: this.deviceName }); },
+  startMake(orderId, takeOver = false) { return this.ordersApi("start-make", { orderId, takeOver, device: this.deviceName }); },
+  saveMake(orderId, stepsDone, opts = {}) { return this.ordersApi("save-make", { orderId, stepsDone, device: this.deviceName, ...opts }); },
+  madeOrder(orderId) { return this.ordersApi("made", { orderId, device: this.deviceName }); },
+  /** An Order Label was printed: marks the website order with that number as done (if it was made). */
+  labelledOrder(number, sumup, tablet) { return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }); },
+  /** Website orders whose Order Label was printed today. */
+  async ordersDoneToday() {
+    init();
+    const day = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+    const snap = await getDocs(query(collection(db, "web_orders"), where("labelled_day", "==", day)));
+    return snap.docs.map((d) => d.data());
+  },
 
   /** Every Order Label printed on any tablet. */
   async loadLabels() {
