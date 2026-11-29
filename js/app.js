@@ -1871,6 +1871,8 @@ const partIcon = (it) => {
 const dayMonth = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "");
 const daysOld = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 86400000));
 const itemOf = (id) => S.items.find((i) => i.id === id) || null;
+const prioRank = (o) => ({ urgent: 0, high: 1 })[o.priority] ?? 2;
+const sourceTag = (o) => o.source === "invoice" ? `<b style="color:#0E7C86">Invoice${o.priority === "urgent" ? " \u00b7 URGENT" : o.priority === "high" ? " \u00b7 High" : ""}${o.paid ? "" : " \u00b7 Unpaid"} \u00b7</b> ` : o.source === "manual" ? `<b style="color:#0E7C86">Manual \u00b7</b> ` : "";
 const optionText = (o) => (o.lines || []).map((l) => `<b>${l.qty > 1 ? `${l.qty} × ` : ""}${esc(l.name)}</b>${l.options.length ? " · " + l.options.map((x) => esc(/^(yes|no)\b/i.test(x.value) ? `${x.key}: ${x.value}` : x.value)).join(" · ") : ""}`).join(" + ");
 
 async function refreshOrderCounts() {
@@ -1934,7 +1936,7 @@ function orderStatus(o) {
 const first = (p) => (p && p.name ? esc(p.name.split(" ")[0]) : "?");
 function drawOrders() {
   const list = oData.orders.filter((o) => tabOf(o) === oTab)
-    .sort((a, b) => oTab === "done" ? ((b.label && b.label.at) || "").localeCompare((a.label && a.label.at) || "") : (a.date_created || "").localeCompare(b.date_created || ""));
+    .sort((a, b) => oTab === "done" ? ((b.label && b.label.at) || "").localeCompare((a.label && a.label.at) || "") : prioRank(a) - prioRank(b) || (a.date_created || "").localeCompare(b.date_created || ""));
   $("#oCntPick").textContent = oData.orders.filter((o) => tabOf(o) === "to_pick").length;
   $("#oCntHold").textContent = oData.orders.filter((o) => tabOf(o) === "hold").length;
   $("#oCntMake").textContent = oData.orders.filter((o) => tabOf(o) === "to_make").length;
@@ -1952,7 +1954,7 @@ function drawOrders() {
       : o.stage === "to_make" ? `Picked by ${first(o.picked_by)}, ${dayMonth(o.picked_by && o.picked_by.at)}`
       : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;
     return `<button class="o-row" data-oid="${esc(o.id)}"><div class="n">#${esc(o.number)}</div><div class="c">${esc(o.customer || "(no name)")}</div><span class="o-st ${st.cls}">${esc(st.text)}</span>` +
-      `<div class="p">${o.source === "manual" ? "<b style=\"color:#0E7C86\">Manual \u00b7</b> " : ""}${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
+      `<div class="p">${sourceTag(o)}${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
   }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? "No website orders finished today yet." : oTab === "hold" ? "No orders on hold." : "No website orders waiting to be picked."}</div>`;
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
@@ -1971,6 +1973,7 @@ function drawOrders() {
 function orderCardHtml(o, extra = "") {
   return `<div class="o-card"><div class="o-num">#${esc(o.number)}</div><div class="o-cust" style="margin-top:6px">${esc(o.customer || "")}</div>` +
     `<div class="o-small">${esc([o.town, o.shipping_method, `ordered ${dayMonth(o.date_created)}`].filter(Boolean).join(" · "))}</div>` +
+    (o.source === "invoice" ? `<div class="o-note" style="background:#e3f6f7;color:#00727c">Invoiced order \u00b7 ${o.paid ? "Paid" : "Not paid yet"}${o.priority && o.priority !== "medium" ? ` \u00b7 ${o.priority === "urgent" ? "URGENT" : o.priority[0].toUpperCase() + o.priority.slice(1)} priority` : ""}</div>` : "") +
     (o.lines || []).map((l) => `<div class="o-prod">${esc(l.name)} × ${l.qty}</div>` + l.options.map((x) => `<div class="o-opt"><b>${esc(x.key)}:</b> ${esc(x.value)}</div>`).join("")).join("") +
     (o.customer_note ? `<div class="o-note">Note: ${esc(o.customer_note)}</div>` : "") + extra + `</div>`;
 }
@@ -2269,7 +2272,7 @@ function batchEligible() {
     const p = o.picking;
     if (p && Date.now() - Date.parse(p.at) < PICK_STALE) return false;
     return !planOrder(o, oData.recipes).missing.length;
-  }).sort((a, b) => (a.date_created || "").localeCompare(b.date_created || ""));
+  }).sort((a, b) => prioRank(a) - prioRank(b) || (a.date_created || "").localeCompare(b.date_created || ""));
 }
 const sumByItem = (parts) => parts.reduce((m, x) => { m[x.item_id] = (m[x.item_id] || 0) + x.qty; return m; }, {});
 function btState() {
