@@ -582,14 +582,27 @@ function whenText(ts) {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 86400000);
   return days === 0 ? `today at ${t}` : days === 1 ? `yesterday at ${t}` : `on ${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`;
 }
-$("#printBtn").onclick = () => {
+$("#printBtn").onclick = async () => {
+  // Printing by hand for an order that's still on the Orders list: say it will be cleared
+  if (mode === "order" && vals.order.trim() && S.person) {
+    let live = null;
+    try { live = await Promise.race([S.liveOrderByNumber(vals.order), new Promise((r) => setTimeout(() => r(null), 4000))]); } catch (e) {}
+    if (live) {
+      const where = live.stage === "to_make" ? "To make" : live.on_hold ? "On hold" : "To pick";
+      return overlay(`Order ${live.number} is on the Orders list (${where})`, `${live.customer || ""}\nPrinting its label marks it done and takes it off the list, so it isn't made twice.${live.stage === "to_pick" || !live.parts_used ? "\nIts parts (other than the reader and tablet) won't come off stock: use Production for those, as before." : ""}`,
+        false, false, { label: "Print and mark done", closeLabel: "Cancel", run: () => printChecks() });
+    }
+  }
+  printChecks();
+};
+function printChecks() {
   const prior = mode === "order" ? priorPrints(vals.order) : [];
   if (!prior.length) return printNow();
   const p = prior[0];
   overlay(`Order ${vals.order.trim()} has already been printed`,
     `Printed ${whenText(p.ts)}${prior.length > 1 ? ` (${prior.length} times in all)` : ""}.\nCard reader: ${p.sumup || "none"} \u00b7 Tablet: ${p.tablet || "none"}\n\nOnly print again if the label needs replacing.`,
     true, false, { label: "Print again", run: () => printNow() });
-};
+}
 async function printNow() {
   const values = mode === "stock"
     ? { name: vals.name, location: vals.location, code: vals.code }
@@ -1917,6 +1930,7 @@ const busyOther = (p) => p && p.uid !== (S.user && S.user.uid) && Date.now() - D
 const timeOf = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "");
 function orderStatus(o) {
   const plan = planOrder(o, oData.recipes);
+  if (o.stage === "done" && o.outside_flow) return { cls: "ok", text: `Done \u2713 label printed ${timeOf(o.label && o.label.at)} (no pick/make)`, plan };
   if (o.stage === "done") return { cls: "ok", text: o.label && o.label.none ? `Done \u2713 no label ${timeOf(o.label.at)}` : `Done \u2713 label printed ${timeOf(o.label && o.label.at)}`, plan };
   if (o.stage === "to_label") return { cls: "ok", text: "Made: print its Order Label", plan };
   if (o.stage === "to_make") {
@@ -1952,7 +1966,7 @@ function drawOrders() {
   if (!oData.loaded) { $("#oList").innerHTML = `<div class="o-empty">Loading…</div>`; return; }
   $("#oList").innerHTML = list.length ? list.map((o) => {
     const st = orderStatus(o), age = daysOld(o.date_created);
-    const right = o.stage === "done" ? `Picked by ${first(o.picked_by)} · made by ${first(o.made_by)}${o.label && o.label.sumup ? ` · reader ${esc(o.label.sumup)}` : ""}`
+    const right = o.stage === "done" && o.outside_flow ? `Label printed by ${first(o.label)}${o.label && o.label.sumup ? ` \u00b7 reader ${esc(o.label.sumup)}` : ""}` : o.stage === "done" ? `Picked by ${first(o.picked_by)} · made by ${first(o.made_by)}${o.label && o.label.sumup ? ` · reader ${esc(o.label.sumup)}` : ""}`
       : o.stage === "to_label" ? `Made by ${first(o.made_by)}, ${timeOf(o.made_by && o.made_by.at)}`
       : o.stage === "to_make" ? `Picked by ${first(o.picked_by)}, ${dayMonth(o.picked_by && o.picked_by.at)}`
       : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;

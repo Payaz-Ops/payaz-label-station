@@ -705,6 +705,14 @@ export const stock = {
   undoMade(orderId) { return this.ordersApi("undo-made", { orderId, device: this.deviceName }); },
   /** An Order Label was printed: marks the website order with that number as done (if it was made). */
   labelledOrder(number, sumup, tablet) { return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }); },
+  /** An order on the Orders list (not yet made) with this order number, or null. */
+  async liveOrderByNumber(number) {
+    init();
+    const n = String(number || "").trim().toUpperCase();
+    if (!n) return null;
+    const snap = await getDocs(query(collection(db, "web_orders"), where("number", "==", n)));
+    return snap.docs.map((d) => d.data()).find((o) => o.on_website && ["to_pick", "to_make"].includes(o.stage)) || null;
+  },
   /** Website orders whose Order Label was printed today. */
   async ordersDoneToday() {
     init();
