@@ -7,7 +7,10 @@ const norm = (s) => String(s || "").trim().toLowerCase();
 export function planOrder(order, recipes) {
   const parts = [], steps = [], missing = [];
   for (const line of (order && order.lines) || []) {
-    const r = recipes[String(line.product_id)];
+    let r = recipes[String(line.product_id)];
+    let lineOptions = line.options || [];
+    // An invoice item typed by hand that's been linked to a real product (and its options)
+    if (r && r.link_to && r.link_to.product_id) { lineOptions = [...(r.link_to.options || []), ...lineOptions]; r = recipes[String(r.link_to.product_id)]; }
     if (!r) { missing.push(line.name); continue; }
     if (r.nothing_to_pick) continue;
     const add = (list, why) => {
@@ -20,7 +23,7 @@ export function planOrder(order, recipes) {
     };
     add(r.parts, line.name);
     (r.steps || []).filter(Boolean).forEach((text) => steps.push({ text, why: line.name, line_id: line.id }));
-    for (const opt of line.options || []) {
+    for (const opt of lineOptions) {
       const rule = (r.options || []).find((o) => norm(o.key) === norm(opt.key) && norm(o.value) === norm(opt.value));
       if (!rule) continue;
       const why = `${opt.key}: ${opt.value}`;

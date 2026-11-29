@@ -2469,7 +2469,7 @@ async function openManual() {
     const m = new Map();
     const add = (id, name) => { if (!m.has(id)) m.set(id, { product_id: id, name, options: new Map() }); return m.get(id); };
     for (const w of woo) { const p = add(Number(w.id), w.name); (w.attributes || []).forEach((a) => { const s = p.options.get(a.name) || new Set(); (a.options || []).forEach((x) => s.add(x)); p.options.set(a.name, s); }); }
-    Object.values(oData.recipes || {}).forEach((r) => { const p = add(Number(r.product_id), r.name); (r.options || []).forEach((o) => { const s = p.options.get(o.key) || new Set(); s.add(o.value); p.options.set(o.key, s); }); });
+    Object.values(oData.recipes || {}).filter((r) => Number(r.product_id) > 0).forEach((r) => { const p = add(Number(r.product_id), r.name); (r.options || []).forEach((o) => { const s = p.options.get(o.key) || new Set(); s.add(o.value); p.options.set(o.key, s); }); });
     mo.products = [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
   } catch (e) {}
   drawManual();
