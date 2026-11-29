@@ -689,6 +689,8 @@ export const stock = {
   batchPick(orders) { return this.ordersApi("batch-pick", { orders, device: this.deviceName }); },
   startMake(orderId, takeOver = false) { return this.ordersApi("start-make", { orderId, takeOver, device: this.deviceName }); },
   saveMake(orderId, stepsDone, opts = {}) { return this.ordersApi("save-make", { orderId, stepsDone, device: this.deviceName, ...opts }); },
+  /** Mark a made order done without printing an Order Label (not for orders with a tablet or card reader). */
+  markDone(orderId) { return this.ordersApi("mark-done", { orderId, device: this.deviceName }); },
   madeOrder(orderId) { return this.ordersApi("made", { orderId, device: this.deviceName }); },
   /** Manual order (not from the website): { number, customer, town, note, lines: [{ product_id, name, qty, options: [{ key, value }] }] } */
   addManualOrder(order) { return this.ordersApi("manual", { ...order, device: this.deviceName }); },

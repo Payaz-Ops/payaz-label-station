@@ -660,6 +660,9 @@ function overlay(msg, sub, isErr, noBtn, alt) {
   const second = alt && alt.second;
   $("#ovAlt2").style.display = second ? "" : "none";
   if (second) { $("#ovAlt2").textContent = second.label; $("#ovAlt2").onclick = () => { hideOverlay(); second.run(); }; }
+  const third = alt && alt.third;
+  $("#ovAlt3").style.display = third ? "" : "none";
+  if (third) { $("#ovAlt3").textContent = third.label; $("#ovAlt3").onclick = () => { hideOverlay(); third.run(); }; }
 }
 function hideOverlay() { $("#overlay").classList.remove("on"); }
 $("#ovBtn").onclick = hideOverlay;
@@ -1914,7 +1917,7 @@ const busyOther = (p) => p && p.uid !== (S.user && S.user.uid) && Date.now() - D
 const timeOf = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "");
 function orderStatus(o) {
   const plan = planOrder(o, oData.recipes);
-  if (o.stage === "done") return { cls: "ok", text: `Done ✓ label printed ${timeOf(o.label && o.label.at)}`, plan };
+  if (o.stage === "done") return { cls: "ok", text: o.label && o.label.none ? `Done \u2713 no label ${timeOf(o.label.at)}` : `Done \u2713 label printed ${timeOf(o.label && o.label.at)}`, plan };
   if (o.stage === "to_label") return { cls: "ok", text: "Made: print its Order Label", plan };
   if (o.stage === "to_make") {
     if (busyOther(o.making)) return { cls: "busy", text: `${o.making.name.split(" ")[0]} is making${o.making.device ? ` (${o.making.device})` : ""}`, plan };
@@ -1959,9 +1962,10 @@ function drawOrders() {
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
     if (!o) return;
+    if (o.stage === "done" && o.label && o.label.none) return overlay(`Order #${o.number} is done`, `Marked done without a label at ${timeOf(o.label.at)} by ${o.label.name || "?"}.`);
     if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}`);
     if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. Print its Order Label next.`, false, false,
-      { label: "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Undo Made", run: () => undoMadeFlow(o) } });
+      { label: "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Mark as done", run: () => markDoneFlow(o) }, third: { label: "Undo Made", run: () => undoMadeFlow(o) } });
     if (tabOf(o) === "hold") return overlay(`#${o.number} is on hold`, `${o.on_hold.label}. Put on hold by ${o.on_hold.name} on ${dayMonth(o.on_hold.at)}.\nRelease it when it's ready to pick: it goes back to To pick and onto the pick list.`, false, false,
       { label: "Release: ready to pick", closeLabel: "Leave on hold", run: () => setHold(o, false) });
     if (o.stage === "to_make") return openMake(o);
@@ -2065,7 +2069,23 @@ function openOrderLabelFor(o, note = "", quiet = false) {
   const what = [reader ? "the card reader" : "", tab ? "the tablet" : ""].filter(Boolean).join(" and ");
   if (quiet) return;
   overlay(`#${o.number} made ✓`, `${what ? `Now scan ${what} going in this box, then press PRINT.` : "Press PRINT for its Order Label."}${note ? `\n\n${note}` : ""}`, !!note,
-    false, { label: "Undo Made", closeLabel: "OK", run: () => undoMadeFlow(o) });
+    false, { label: "Undo Made", closeLabel: "OK", run: () => undoMadeFlow(o), ...(serialPartsOf(o).length ? {} : { second: { label: "Mark as done (no label)", run: () => markDoneFlow(o) } }) });
+}
+const serialPartsOf = (o) => Object.keys(sumByItem(o.picked || [])).map(itemOf).filter((it) => it && it.tracking_type === "serial");
+/** Mark a made order done without an Order Label (items that don't need one). */
+function markDoneFlow(o) {
+  const serial = serialPartsOf(o);
+  if (serial.length) return overlay(`#${o.number} needs its Order Label`, `It has ${serial.map((it) => it.name).join(" and ")}. The Order Label is where its serial number is recorded and it comes off stock, so print the label instead.`, true, false,
+    { label: "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true) });
+  overlay(`Mark #${o.number} as done?`, `No Order Label will be printed. It moves to Done today${o.source === "invoice" ? ", and is marked Done (Shipped) in the Ops dashboard" : ""}.`, false, false, { label: "Mark as done", closeLabel: "Cancel", run: async () => {
+    overlay("Saving\u2026", "", false, true);
+    try {
+      await S.markDone(o.id);
+      vals.order = ""; vals.sumup = ""; vals.tablet = ""; Object.keys(serialInfo).forEach((k) => (serialInfo[k] = null));
+      openOrders("done"); loadOrders(false);
+      overlay(`#${o.number} done \u2713`, "No label needed. It's on the Done today list.");
+    } catch (e) { overlay("Couldn't mark it done", friendlyError(e), true); }
+  } });
 }
 /** Undo Made: the parts go back into stock and the order goes back to To make (before its label is printed). */
 function undoMadeFlow(o) {
