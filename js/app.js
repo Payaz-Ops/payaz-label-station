@@ -1878,7 +1878,7 @@ async function refreshOrderCounts() {
   try {
     await Promise.race([S.syncOrders(), new Promise((r) => setTimeout(r, 8000))]);
     const list = await S.webOrders();
-    $("#hoPick").textContent = list.filter((o) => o.stage === "to_pick").length;
+    $("#hoPick").textContent = list.filter((o) => o.stage === "to_pick" && !o.on_hold).length;
     $("#hoMake").textContent = list.filter((o) => o.stage === "to_make" || o.stage === "to_label").length;
   } catch (e) { $("#hoPick").textContent = "–"; $("#hoMake").textContent = "–"; }
 }
@@ -1907,7 +1907,7 @@ async function loadOrders(showLoading, force = false) {
   } finally { oBusy = false; drawOrders(); }
 }
 function pickedQty(o) { return (o.picked || []).reduce((n, x) => n + (x.qty || 0), 0); }
-const tabOf = (o) => (o.stage === "to_label" ? "to_make" : o.stage);
+const tabOf = (o) => (o.stage === "to_label" ? "to_make" : o.stage === "to_pick" && o.on_hold ? "hold" : o.stage);
 const busyOther = (p) => p && p.uid !== (S.user && S.user.uid) && Date.now() - Date.parse(p.at) < PICK_STALE;
 const timeOf = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "");
 function orderStatus(o) {
@@ -1920,6 +1920,7 @@ function orderStatus(o) {
     if (n && n >= plan.steps.length) return { cls: "busy", text: "Steps done: tap Made", plan };
     return n ? { cls: "busy", text: `Started: ${Math.min(n, plan.steps.length)} of ${plan.steps.length} steps`, plan } : { cls: "go", text: "Ready to make", plan };
   }
+  if (o.on_hold) return { cls: "busy", text: `\u23F8 ${o.on_hold.label}`, plan };
   if (plan.missing.length) return { cls: "bad", text: `Parts not set: ${plan.missing[0]}`, plan, missing: true };
   const p = o.picking;
   if (busyOther(p)) return { cls: "busy", text: `${p.name.split(" ")[0]} is picking${p.device ? ` (${p.device})` : ""}`, plan };
@@ -1934,11 +1935,12 @@ const first = (p) => (p && p.name ? esc(p.name.split(" ")[0]) : "?");
 function drawOrders() {
   const list = oData.orders.filter((o) => tabOf(o) === oTab)
     .sort((a, b) => oTab === "done" ? ((b.label && b.label.at) || "").localeCompare((a.label && a.label.at) || "") : (a.date_created || "").localeCompare(b.date_created || ""));
-  $("#oCntPick").textContent = oData.orders.filter((o) => o.stage === "to_pick").length;
+  $("#oCntPick").textContent = oData.orders.filter((o) => tabOf(o) === "to_pick").length;
+  $("#oCntHold").textContent = oData.orders.filter((o) => tabOf(o) === "hold").length;
   $("#oCntMake").textContent = oData.orders.filter((o) => tabOf(o) === "to_make").length;
   $("#oCntDone").textContent = oData.orders.filter((o) => o.stage === "done").length;
   document.querySelectorAll("[data-otab]").forEach((b) => b.classList.toggle("on", b.dataset.otab === oTab));
-  $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : oTab === "done" ? "Order Label printed today" : "Oldest first · tap Refresh for the newest orders";
+  $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : oTab === "done" ? "Order Label printed today" : oTab === "hold" ? "Waiting for artwork or parts: tap one to release it" : "Oldest first · tap Refresh for the newest orders";
   const nb = oData.loaded ? batchEligible().length : 0;
   $("#oBatch").textContent = `\u{1F9FE} Pick list${nb ? ` (${nb} order${nb === 1 ? "" : "s"})` : ""}`;
   $("#oBatch").style.display = oTab === "to_pick" ? "" : "none";
@@ -1951,13 +1953,15 @@ function drawOrders() {
       : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;
     return `<button class="o-row" data-oid="${esc(o.id)}"><div class="n">#${esc(o.number)}</div><div class="c">${esc(o.customer || "(no name)")}</div><span class="o-st ${st.cls}">${esc(st.text)}</span>` +
       `<div class="p">${o.source === "manual" ? "<b style=\"color:#0E7C86\">Manual \u00b7</b> " : ""}${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
-  }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? "No website orders finished today yet." : "No website orders waiting to be picked."}</div>`;
+  }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? "No website orders finished today yet." : oTab === "hold" ? "No orders on hold." : "No website orders waiting to be picked."}</div>`;
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
     if (!o) return;
     if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}`);
     if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. Print its Order Label next.`, false, false,
       { label: "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Undo Made", run: () => undoMadeFlow(o) } });
+    if (tabOf(o) === "hold") return overlay(`#${o.number} is on hold`, `${o.on_hold.label}. Put on hold by ${o.on_hold.name} on ${dayMonth(o.on_hold.at)}.\nRelease it when it's ready to pick: it goes back to To pick and onto the pick list.`, false, false,
+      { label: "Release: ready to pick", closeLabel: "Leave on hold", run: () => setHold(o, false) });
     if (o.stage === "to_make") return openMake(o);
     if (o.source === "manual" && !pickedQty(o) && !busyOther(o.picking)) return manualMenu(o);
     openPick(o);
@@ -2214,6 +2218,34 @@ async function pausePick() {
   loadOrders(false); openOrders();
 }
 $("#pkPause").onclick = () => pausePick();
+$("#pkHold").onclick = () => {
+  const o = pk.order;
+  if (!o) return;
+  overlay(`Put #${o.number} on hold?`, "It comes off To pick and the pick list until you release it (Orders > On hold). Anything already picked for it is kept.", false, false, {
+    label: "Waiting for artwork", closeLabel: "Cancel", run: () => holdFromPick("artwork"),
+    second: { label: "Waiting for parts", run: () => holdFromPick("parts") },
+  });
+};
+async function holdFromPick(reason) {
+  const o = pk.order;
+  if (!o) return;
+  overlay("Saving\u2026", "", false, true);
+  try {
+    await savePickNow({ pause: true }, o).catch(() => {});
+    await S.holdOrder(o.id, true, reason);
+    pk.order = null;
+    openOrders("to_pick"); loadOrders(false);
+    overlay(`#${o.number} is on hold`, `${reason === "artwork" ? "Waiting for artwork" : "Waiting for parts"}. Find it under Orders > On hold, and release it when it's ready.`);
+  } catch (e) { overlay("Couldn't put it on hold", friendlyError(e), true); }
+}
+async function setHold(o, hold) {
+  overlay("Saving\u2026", "", false, true);
+  try {
+    await S.holdOrder(o.id, hold);
+    await loadOrders(false);
+    overlay(hold ? `#${o.number} is on hold` : `#${o.number} released \u2713`, hold ? "" : "It's back in To pick and on the pick list.");
+  } catch (e) { overlay("Couldn't change it", friendlyError(e), true); }
+}
 
 /* ---------- combined pick list: pick the parts for several orders in one go ----------
    Totals of every part needed for the orders on the list, in shelf order. Each scan
@@ -2233,7 +2265,7 @@ function btRestore() {
 /** Orders that can go on a pick list: waiting, parts set, not started or being picked on their own. */
 function batchEligible() {
   return oData.orders.filter((o) => {
-    if (o.stage !== "to_pick" || pickedQty(o) > 0) return false;
+    if (o.stage !== "to_pick" || o.on_hold || pickedQty(o) > 0) return false;
     const p = o.picking;
     if (p && Date.now() - Date.parse(p.at) < PICK_STALE) return false;
     return !planOrder(o, oData.recipes).missing.length;
@@ -2278,8 +2310,10 @@ function drawBatch() {
   $("#btOrders").querySelectorAll("[data-bo]").forEach((b) => (b.onclick = () => {
     const id = b.dataset.bo; bt.ids = bt.ids.includes(id) ? bt.ids.filter((x) => x !== id) : [...bt.ids, id]; btSave(); drawBatch(); poke();
   }));
-  const other = oData.orders.filter((o) => o.stage === "to_pick").length - eligible.length;
-  $("#btOther").textContent = other > 0 ? `${other} other order${other === 1 ? " isn't" : "s aren't"} on this list (parts not set, or being picked on their own).` : "";
+  const held = oData.orders.filter((o) => o.stage === "to_pick" && o.on_hold).length;
+  const other = oData.orders.filter((o) => o.stage === "to_pick" && !o.on_hold).length - eligible.length;
+  $("#btOther").textContent = [held ? `${held} order${held === 1 ? " is" : "s are"} on hold.` : "",
+    other > 0 ? `${other} other order${other === 1 ? " isn't" : "s aren't"} on this list (parts not set, or being picked on their own).` : ""].filter(Boolean).join(" ");
   const total = Object.values(st.need).reduce((a, b) => a + b, 0);
   const done = Object.entries(st.need).reduce((n, [id, q]) => n + Math.min(q, bt.counts[id] || 0), 0);
   $("#btProg").innerHTML = `${done} of ${total} parts picked <div class="o-bar"><i style="width:${total ? (done / total) * 100 : 0}%"></i></div>${st.covered.size} of ${st.orders.length} orders ready`;

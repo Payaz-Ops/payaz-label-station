@@ -684,6 +684,8 @@ export const stock = {
   startPick(orderId, takeOver = false) { return this.ordersApi("start-pick", { orderId, takeOver, device: this.deviceName }); },
   savePick(orderId, picked, opts = {}) { return this.ordersApi("save-pick", { orderId, picked, device: this.deviceName, ...opts }); },
   /** Combined pick list: orders = [{ orderId, picked }]. Returns { moved: [numbers], skipped: [{ number, reason }] }. */
+  /** Put an order on hold (reason: "artwork" | "parts") or release it (hold = false). */
+  holdOrder(orderId, hold, reason = "") { return this.ordersApi("hold", { orderId, hold, reason, device: this.deviceName }); },
   batchPick(orders) { return this.ordersApi("batch-pick", { orders, device: this.deviceName }); },
   startMake(orderId, takeOver = false) { return this.ordersApi("start-make", { orderId, takeOver, device: this.deviceName }); },
   saveMake(orderId, stepsDone, opts = {}) { return this.ordersApi("save-make", { orderId, stepsDone, device: this.deviceName, ...opts }); },
