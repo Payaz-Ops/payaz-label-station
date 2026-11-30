@@ -1894,6 +1894,15 @@ const dayMonth = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day
 const daysOld = (iso) => Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 86400000));
 const itemOf = (id) => S.items.find((i) => i.id === id) || null;
 const prioRank = (o) => ({ urgent: 0, high: 1 })[o.priority] ?? 2;
+/** "4 units" tag on the Orders list for orders done unit by unit (unit tags). */
+function unitsTag(o) {
+  if (o.stage === "done" && !(o.unit_total > 1)) return "";
+  const up = unitPlan(o);
+  if (up.total < 2) return "";
+  const tagged = (o.units || []).filter((u) => u.reader).length, labelled = (o.units || []).filter((u) => u.labelled_at).length;
+  const more = o.stage === "to_make" ? ` \u00b7 ${tagged} of ${up.total} tagged` : o.stage === "to_label" ? ` \u00b7 ${labelled} of ${up.total} labelled` : "";
+  return `<span class="o-units">${up.total} units${more}</span> `;
+}
 const sourceTag = (o) => o.source === "invoice" ? `<b style="color:#0E7C86">Invoice${o.priority === "urgent" ? " \u00b7 URGENT" : o.priority === "high" ? " \u00b7 High" : ""}${o.paid ? "" : " \u00b7 Unpaid"} \u00b7</b> ` : o.source === "manual" ? `<b style="color:#0E7C86">Manual \u00b7</b> ` : "";
 const optionText = (o) => (o.lines || []).map((l) => `<b>${l.qty > 1 ? `${l.qty} × ` : ""}${esc(l.name)}</b>${l.options.length ? " · " + l.options.map((x) => esc(/^(yes|no)\b/i.test(x.value) ? `${x.key}: ${x.value}` : x.value)).join(" · ") : ""}`).join(" + ");
 
@@ -1938,7 +1947,7 @@ function orderStatus(o) {
   const plan = planOrder(o, oData.recipes);
   if (o.stage === "done" && o.outside_flow) return { cls: "ok", text: `Done \u2713 label printed ${timeOf(o.label && o.label.at)} (no pick/make)`, plan };
   if (o.stage === "done") return { cls: "ok", text: o.label && o.label.none ? `Done \u2713 no label ${timeOf(o.label.at)}` : `Done \u2713 label printed ${timeOf(o.label && o.label.at)}`, plan };
-  if (o.stage === "to_label") return { cls: "ok", text: "Made: print its Order Label", plan };
+  if (o.stage === "to_label") return { cls: "ok", text: isMultiUnit(o) ? "Made: label each unit" : "Made: print its Order Label", plan };
   if (o.stage === "to_make") {
     if (busyOther(o.making)) return { cls: "busy", text: `${o.making.name.split(" ")[0]} is making${o.making.device ? ` (${o.making.device})` : ""}`, plan };
     const n = (o.steps_done || []).length;
@@ -1977,15 +1986,15 @@ function drawOrders() {
       : o.stage === "to_make" ? `Picked by ${first(o.picked_by)}, ${dayMonth(o.picked_by && o.picked_by.at)}`
       : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;
     return `<button class="o-row" data-oid="${esc(o.id)}"><div class="n">#${esc(o.number)}</div><div class="c">${esc(o.customer || "(no name)")}</div><span class="o-st ${st.cls}">${esc(st.text)}</span>` +
-      `<div class="p">${sourceTag(o)}${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
+      `<div class="p">${unitsTag(o)}${sourceTag(o)}${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
   }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? "No website orders finished today yet." : oTab === "hold" ? "No orders on hold." : "No website orders waiting to be picked."}</div>`;
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
     if (!o) return;
     if (o.stage === "done" && o.label && o.label.none) return overlay(`Order #${o.number} is done`, `Marked done without a label at ${timeOf(o.label.at)} by ${o.label.name || "?"}.`);
     if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}`);
-    if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. Print its Order Label next.`, false, false,
-      { label: "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Mark as done", run: () => markDoneFlow(o) }, third: { label: "Undo Made", run: () => undoMadeFlow(o) } });
+    if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. ${isMultiUnit(o) ? "Label each unit next: scan its tag, then its tablet." : "Print its Order Label next."}`, false, false,
+      { label: isMultiUnit(o) ? "Label units" : "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Mark as done", run: () => markDoneFlow(o) }, third: { label: "Undo Made", run: () => undoMadeFlow(o) } });
     if (tabOf(o) === "hold") return overlay(`#${o.number} is on hold`, `${o.on_hold.label}. Put on hold by ${o.on_hold.name} on ${dayMonth(o.on_hold.at)}.\nRelease it when it's ready to pick: it goes back to To pick and onto the pick list.`, false, false,
       { label: "Release: ready to pick", closeLabel: "Leave on hold", run: () => setHold(o, false) });
     if (o.stage === "to_make") return openMake(o);
@@ -2144,7 +2153,8 @@ const isReaderItem = (it) => /reader|sum ?up|stripe|wisepad|solo/i.test(`${it.ca
 const isTabletItem = (it) => /tablet|lenovo|tab\b/i.test(`${it.category || ""} ${it.name || ""}`);
 /** How many units an order has: its card readers (counted from what was picked, else its parts list). */
 function unitPlan(o) {
-  let parts = sumByItem(o.picked || []);
+  // Before it's picked (or part-picked) count from its parts list; after, from what was picked
+  let parts = o.stage === "to_pick" ? {} : sumByItem(o.picked || []);
   if (!Object.keys(parts).length) parts = sumByItem(planOrder(o, oData.recipes).parts);
   const out = { readers: 0, tablets: 0, readerIds: [], tabletIds: [] };
   for (const [id, q] of Object.entries(parts)) {
