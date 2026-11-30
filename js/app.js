@@ -47,8 +47,8 @@ document.addEventListener("focusin", (e) => {
 
 /* ---------- settings (saved on this tablet) ---------- */
 // stockOrient: how stock labels sit on the label: "upright", or landscape turned "right" / "left"
-// lockMins: back to "Who's using the tablet?" after this many minutes untouched
-const DEFAULTS = { widthMm: 40, heightMm: 30, density: 4, rotate: false, stockCode: "barcode", stockOrient: "upright", lockMins: 5, prodSize: 2 };
+// lockMins: signed out (back to "Who's using the tablet?") after this many minutes untouched; 60 by default
+const DEFAULTS = { widthMm: 40, heightMm: 30, density: 4, rotate: false, stockCode: "barcode", stockOrient: "upright", lockMins: 60, prodSize: 2 };
 let settings = { ...DEFAULTS };
 try {
   const saved = JSON.parse(localStorage.getItem("payaz-settings") || "{}");
@@ -58,7 +58,9 @@ try {
   Object.assign(settings, saved);
 } catch (e) {}
 if (!["upright", "right", "left"].includes(settings.stockOrient)) settings.stockOrient = "upright";
-if (![2, 5, 10, 15].includes(settings.lockMins)) settings.lockMins = 5;
+// Signed-in time raised to 60 minutes (Colin, 30 Nov 2026): move every tablet over once
+if (!settings.lock60) { settings.lockMins = 60; settings.lock60 = true; try { localStorage.setItem("payaz-settings", JSON.stringify(settings)); } catch (e) {} }
+if (![5, 15, 30, 60].includes(settings.lockMins)) settings.lockMins = 60;
 if (![1, 2, 3, 4].includes(settings.prodSize)) settings.prodSize = 2; // Production tile size: 1 smallest .. 4 biggest
 function saveSettings(change) {
   Object.assign(settings, change);
@@ -2985,7 +2987,7 @@ function drawPeopleSettings() {
   $("#shareHint").textContent = S.connected
     ? "Shared sign-in is on: everyone's PIN works on every connected tablet, and removing someone takes them off every tablet."
     : "Shared sign-in isn't set up on this tablet: a manager can connect it from \"Who's using the tablet?\".";
-  $("#lockChips").innerHTML = [2, 5, 10, 15].map((m) => `<button class="chip ${settings.lockMins === m ? "on" : ""}" data-lock="${m}">Lock after ${m} min</button>`).join("");
+  $("#lockChips").innerHTML = [5, 15, 30, 60].map((m) => `<button class="chip ${settings.lockMins === m ? "on" : ""}" data-lock="${m}">Sign out after ${m} min</button>`).join("");
   $("#lockChips").querySelectorAll("[data-lock]").forEach((b) => (b.onclick = () => { saveSettings({ lockMins: +b.dataset.lock }); drawPeopleSettings(); poke(); }));
   const people = S.people();
   $("#peopleList").innerHTML = people.map((p) => `<div class="prow"><span><b>${esc(p.name)}</b> <small style="color:var(--muted)">${esc(p.email)}</small></span><button class="chip" data-rm="${esc(p.id)}">Remove</button></div>`).join("") || `<div class="hint">Nobody yet.</div>`;
