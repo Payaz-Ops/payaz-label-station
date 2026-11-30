@@ -455,6 +455,11 @@ document.addEventListener("keydown", (e) => {
     keyInput(e, { onScan: (c) => batchScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) batchScan(c.trim()); }, onDelete: () => {} });
     return;
   }
+  if ($("#units").classList.contains("on")) {
+    if ($("#overlay").classList.contains("on")) return;
+    keyInput(e, { onScan: (c) => unitsScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) unitsScan(c.trim()); }, onDelete: () => {} });
+    return;
+  }
   if ($("#pick").classList.contains("on")) {
     if ($("#overlay").classList.contains("on")) return;
     keyInput(e, { onScan: (c) => pickScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) pickScan(c.trim()); }, onDelete: () => {} });
@@ -1832,6 +1837,7 @@ $("#backBtn").onclick = async () => {
   if ($("#stock").classList.contains("on")) return leaveToHome();
   if ($("#pick").classList.contains("on")) return pausePick();
   if ($("#batch").classList.contains("on")) return openOrders();
+  if ($("#units").classList.contains("on")) return leaveUnits();
   if ($("#make").classList.contains("on")) return pauseMake();
   if ($("#morder").classList.contains("on")) return openOrders();
   home();
@@ -2036,6 +2042,11 @@ function drawMake() {
     mk.msg = mk.done.length === mk.steps.length ? ["ok", "All steps done.", "Tap Made, then print the Order Label."] : null;
     drawMake(); poke(); queueMakeSave();
   }));
+  const up = unitPlan(o);
+  if (up.readers > 1) {
+    const tagged = (o.units || []).filter((u) => u.reader).length;
+    $("#mkUnits").style.display = ""; $("#mkUnits").textContent = tagged >= up.total ? `Readers tagged ✓ (${tagged})` : `Tag readers · ${tagged} of ${up.total}`;
+  } else $("#mkUnits").style.display = "none";
   const left = total - n;
   $("#mkDone").disabled = left > 0;
   $("#mkDone").textContent = left > 0 ? `Tick ${left} more step${left === 1 ? "" : "s"}` : "Made ✓ Next: Order Label";
@@ -2060,18 +2071,24 @@ $("#mkDone").onclick = () => {
   if (!o || $("#mkDone").disabled) return;
   const parts = Object.entries(sumByItem(o.picked || [])).filter(([id]) => !(itemOf(id) && itemOf(id).tracking_type === "serial"));
   const list = parts.map(([id, q]) => `${q} × ${(itemOf(id) || { name: "deleted item" }).name}`).join(", ");
-  overlay(`Mark #${o.number} as made?`, `${list ? `This takes these parts off stock: ${list}.\n` : ""}Tablets and card readers come off stock when you print the Order Label next.`, false, false, { label: "Made ✓", closeLabel: "Not yet", run: async () => {
+  overlay(`Mark #${o.number} as made?`, `${list ? `This takes these parts off stock: ${list}.\n` : ""}Tablets and card readers come off stock when you print the Order Label${isMultiUnit(o) ? "s (one per unit)" : ""} next.${isMultiUnit(o) && (o.units || []).filter((u) => u.reader).length < unitPlan(o).total ? `\n\nNot every reader has a unit tag yet: tag them first (Tag readers), or untagged units can't be labelled.` : ""}`, false, false, { label: "Made ✓", closeLabel: "Not yet", run: async () => {
     overlay("Saving…", "", false, true);
     try {
       await saveMakeNow({}, o).catch(() => {});
       const r = await S.madeOrder(o.id);
-      mk.order = null;
+      mk.order = null; o.stage = "to_label";
       openOrderLabelFor(o, r.short && r.short.length ? `Stock record was short, so less came off: ${r.short.join("; ")}. Tell a manager.` : "");
     } catch (e) { overlay("Couldn't mark it made", friendlyError(e), true); }
   } });
 };
 /** Open the Order Label with the website order's number filled in, ready to scan its card reader and tablet. */
 function openOrderLabelFor(o, note = "", quiet = false) {
+  if (isMultiUnit(o)) {
+    openUnits(o, "label", note ? ["bad", "Check this first:", note] : null);
+    if (quiet) return;
+    return overlay(`#${o.number} made ✓`, `${unitPlan(o).total} units. Scan each unit's tag${unitPlan(o).tablets ? ", then the tablet going in it" : ""}, and its Order Label prints.${note ? `\n\n${note}` : ""}`, !!note,
+      false, { label: "Undo Made", closeLabel: "OK", run: () => undoMadeFlow(o) });
+  }
   const serialParts = Object.keys(sumByItem(o.picked || [])).map(itemOf).filter((it) => it && it.tracking_type === "serial");
   const reader = serialParts.some((it) => /reader|sumup|stripe|wisepad|solo/i.test(`${it.category} ${it.name}`));
   const tab = serialParts.some((it) => /tablet|lenovo|tab\b/i.test(`${it.category} ${it.name}`));
@@ -2115,6 +2132,194 @@ function undoMadeFlow(o) {
     } catch (e) { overlay("Couldn't undo Made", friendlyError(e), true); }
   } });
 }
+
+/* ---------- multi-unit orders: unit tags ----------
+   An order with more than one card reader (e.g. 4 GivingStations for one church) is done
+   unit by unit, so readers and tablets can't get mixed up:
+   1. Tag readers (while fitting them): scan each reader's box; a unit tag prints
+      ("53228PZ · Unit 1 of 4 · Reader …48433") to stick on that unit.
+   2. Label units (after Made): scan a unit's tag, then its tablet; that unit's Order Label
+      prints. When every unit is labelled the order is done. */
+const isReaderItem = (it) => /reader|sum ?up|stripe|wisepad|solo/i.test(`${it.category || ""} ${it.name || ""}`);
+const isTabletItem = (it) => /tablet|lenovo|tab\b/i.test(`${it.category || ""} ${it.name || ""}`);
+/** How many units an order has: its card readers (counted from what was picked, else its parts list). */
+function unitPlan(o) {
+  let parts = sumByItem(o.picked || []);
+  if (!Object.keys(parts).length) parts = sumByItem(planOrder(o, oData.recipes).parts);
+  const out = { readers: 0, tablets: 0, readerIds: [], tabletIds: [] };
+  for (const [id, q] of Object.entries(parts)) {
+    const it = itemOf(id);
+    if (!it || it.tracking_type !== "serial") continue;
+    if (isReaderItem(it)) { out.readers += q; out.readerIds.push(id); } else if (isTabletItem(it)) { out.tablets += q; out.tabletIds.push(id); }
+  }
+  out.total = Math.max(out.readers, (o.unit_total || 0));
+  return out;
+}
+const isMultiUnit = (o) => unitPlan(o).readers > 1;
+const unitCode = (number, n) => `UNIT-${String(number).trim().toUpperCase()}-${n}`;
+function parseUnitCode(code) {
+  const m = /^UNIT-(.+)-(\d{1,2})$/i.exec(String(code).trim());
+  return m ? { number: m[1].toUpperCase(), n: +m[2] } : null;
+}
+
+let un = { order: null, plan: null, phase: "tag", units: [], pending: 0, msg: null, busy: false };
+function openUnits(o, phase, msg = null) {
+  un.order = o; un.plan = unitPlan(o); un.phase = phase; un.units = (o.units || []).map((u) => ({ ...u })); un.pending = 0; un.busy = false;
+  un.msg = msg || (phase === "tag"
+    ? ["info", "Fit a card reader, then scan the barcode on its box.", "A unit tag prints: stick it on that unit and leave it on until its Order Label goes over it."]
+    : ["info", "Scan a unit's tag.", un.plan.tablets ? "Then scan the tablet going in that unit, and its Order Label prints." : "Its Order Label prints."]);
+  $("#hdrTitle").textContent = `${phase === "tag" ? "Tag readers" : "Label units"} · #${o.number}`; show("units"); poke();
+  drawUnits();
+}
+function drawUnits() {
+  const o = un.order;
+  if (!o) return;
+  const N = un.plan.total, tagged = un.units.filter((u) => u.reader).length, labelled = un.units.filter((u) => u.labelled_at).length;
+  $("#unLeft").innerHTML = orderCardHtml(o, `<div class="o-used"><b>${N} units:</b> ${un.plan.readers} card reader${un.plan.readers === 1 ? "" : "s"}${un.plan.tablets ? `, ${un.plan.tablets} tablet${un.plan.tablets === 1 ? "" : "s"}` : ""}</div>`);
+  const n = un.phase === "tag" ? tagged : labelled;
+  $("#unProg").innerHTML = `${un.phase === "tag" ? "Readers tagged" : "Units labelled"} · ${n} of ${N} <div class="o-bar"><i style="width:${(n / N) * 100}%"></i></div>`;
+  $("#unMsg").innerHTML = un.msg ? `<div class="o-msg ${un.msg[0]}">${esc(un.msg[1])}${un.msg[2] ? `<small>${esc(un.msg[2])}</small>` : ""}</div>` : "";
+  const rows = [];
+  for (let i = 1; i <= N; i++) {
+    const u = un.units.find((x) => x.n === i);
+    const done = un.phase === "tag" ? !!(u && u.reader) : !!(u && u.labelled_at);
+    const now = un.phase === "label" && un.pending === i;
+    const desc = !u || !u.reader ? (un.phase === "tag" ? "Waiting for its card reader" : "<b>Not tagged yet</b>")
+      : `Reader <b>${esc(u.reader)}</b>${u.tablet ? ` · Tablet <b>${esc(u.tablet)}</b>` : ""}${u.labelled_at ? " · labelled ✓" : now ? (un.plan.tablets ? " · scan its tablet" : "") : ""}`;
+    const btns = u && u.reader && !u.labelled_at
+      ? `<button data-reprint="${i}">Reprint tag</button>${un.phase === "tag" ? `<button data-untag="${i}">Remove</button>` : ""}` : "";
+    rows.push(`<div class="u-row ${done ? "done" : ""} ${now ? "now" : ""}"><div class="un">Unit ${i}</div><div class="ud">${desc}</div>${btns}</div>`);
+  }
+  $("#unList").innerHTML = rows.join("");
+  $("#unList").querySelectorAll("[data-reprint]").forEach((b) => (b.onclick = () => printUnitTag(+b.dataset.reprint, true)));
+  $("#unList").querySelectorAll("[data-untag]").forEach((b) => (b.onclick = () => untagUnit(+b.dataset.untag)));
+  $("#unBack").textContent = un.phase === "tag" && mk.order && o.stage !== "to_label" ? "Back to build steps" : "Back to Orders";
+  const next = $("#unNext");
+  const made = o.stage === "to_label";
+  if (un.phase === "tag") { next.textContent = tagged >= N ? (made ? "All tagged ✓ Label units" : "All tagged ✓ Back to build steps") : `Tag ${N - tagged} more`; next.disabled = tagged < N; }
+  else if (tagged < N) { next.textContent = `Tag the other ${N - tagged} reader${N - tagged === 1 ? "" : "s"}`; next.disabled = false; }
+  else { next.textContent = labelled >= N ? "Done ✓" : `${N - labelled} unit${N - labelled === 1 ? "" : "s"} to label`; next.disabled = true; }
+}
+function setUnitMsg(tone, a, b = "") { un.msg = [tone, a, b]; drawUnits(); poke(); }
+async function printUnitTag(n, again = false) {
+  const u = un.units.find((x) => x.n === n);
+  if (!u) return;
+  const ok = await doPrint("unit", { order: String(un.order.number), n, total: un.plan.total, reader: u.reader, code: unitCode(un.order.number, n) }, 1, false);
+  if (ok) { hideOverlay(); setUnitMsg("ok", `✓ Unit ${n} tag ${again ? "printed again" : "printed"}.`, again ? "Stick it on the unit." : `Stick it on unit ${n} (reader …${u.reader.slice(-5)}), then fit the next reader.`); }
+}
+async function saveUnit(action, n, extra = {}) {
+  const r = await S.unitOrder(un.order.id, action, n, un.plan.total, extra.reader || "", extra.tablet || "");
+  un.units = r.units || un.units; un.order.units = un.units; un.order.unit_total = un.plan.total;
+  return r;
+}
+function untagUnit(n) {
+  const u = un.units.find((x) => x.n === n);
+  if (!u) return;
+  overlay(`Remove reader ${u.reader} from unit ${n}?`, "Throw that unit tag away. The next reader you scan becomes unit " + n + ".", true, false, { label: "Remove", closeLabel: "Keep it", run: async () => {
+    overlay("Saving…", "", false, true);
+    try { await saveUnit("untag", n); hideOverlay(); setUnitMsg("info", `Unit ${n} is free again.`, "Throw its old tag away, then scan the reader for it."); }
+    catch (e) { overlay("Couldn't save", friendlyError(e), true); }
+  } });
+}
+/** A unit's reader or tablet: look it up and check it can go in this order. kind "reader" | "tablet". */
+async function checkUnitSerial(code, kind) {
+  const word = kind === "reader" ? "card reader" : "tablet";
+  const known = S.findByCode(code);
+  if (known) return { bad: [`That's the ${known.name} product barcode.`, `Scan the barcode with the ${word}'s serial number.`] };
+  let u = null;
+  try { u = await S.lookupSerial(code); } catch (e) { return { bad: ["Couldn't check that serial number.", friendlyError(e)] }; }
+  const serial = (u && u.serial_number) || S.normaliseSerial(code);
+  if (!u) return { serial, note: `${serial} isn't booked in to Payaz Stock. It will still be recorded on this order. Check it's the ${word}.` };
+  const isReader = boxForUnit(u) === "sumup";
+  if (kind === "reader" && !isReader) return { bad: [`That's a ${u.item_name || "tablet"}, not a card reader.`, "Scan the card reader's box."] };
+  if (kind === "tablet" && isReader) return { bad: [`That's a ${u.item_name || "card reader"}, not a tablet.`, "Scan the tablet's barcode."] };
+  if (u.status === "dispatched" && u.order_number && String(u.order_number).toUpperCase() === String(un.order.number).toUpperCase()) return { serial, note: "" };
+  if (u.status !== "in_stock") return { bad: [`${serial} (${u.item_name}) is recorded as ${serialStatusText(u)}, not in stock.`, "Use a different one, and tell a manager."] };
+  const ids = kind === "reader" ? un.plan.readerIds : un.plan.tabletIds;
+  if (ids.length && u.item_id && !ids.includes(u.item_id)) return { bad: [`✗ That's a ${u.item_name}.`, `This order needs ${ids.map((id) => (itemOf(id) || { name: "?" }).name).join(" or ")}.`] };
+  return { serial, note: "" };
+}
+async function unitsScan(code) {
+  if (!un.order || !code || un.busy) return;
+  poke();
+  const tag = parseUnitCode(code);
+  if (un.phase === "tag") {
+    if (tag) return setUnitMsg("bad", "That's a unit tag.", "Scan the barcode on the card reader's box.");
+    const N = un.plan.total;
+    const free = [...Array(N).keys()].map((i) => i + 1).find((i) => !un.units.some((u) => u.n === i && u.reader));
+    if (!free) return setUnitMsg("bad", `All ${N} readers are tagged.`, "Remove one first if a reader needs swapping.");
+    un.busy = true;
+    try {
+      const c = await checkUnitSerial(code, "reader");
+      if (c.bad) return setUnitMsg("bad", ...c.bad);
+      const dup = un.units.find((u) => u.reader === c.serial);
+      if (dup) return setUnitMsg("bad", `Reader ${c.serial} is already unit ${dup.n}.`, "Scan a different reader's box.");
+      try { await saveUnit("tag", free, { reader: c.serial }); }
+      catch (e) { return setUnitMsg("bad", "Couldn't save that.", friendlyError(e)); }
+      await printUnitTag(free);
+      if (c.note) setUnitMsg("info", `✓ Unit ${free} tag printed.`, c.note);
+    } finally { un.busy = false; drawUnits(); }
+    return;
+  }
+  // Label units
+  if (tag) {
+    if (tag.number !== String(un.order.number).toUpperCase()) return setUnitMsg("bad", `✗ That tag is for order ${tag.number}, not #${un.order.number}.`, "Put that unit back with its own order.");
+    const u = un.units.find((x) => x.n === tag.n);
+    if (!u || !u.reader) return setUnitMsg("bad", `Unit ${tag.n} hasn't been tagged.`, "Check the tag.");
+    if (u.labelled_at) return setUnitMsg("bad", `Unit ${tag.n} has already had its Order Label.`, `Reader ${u.reader}${u.tablet ? `, tablet ${u.tablet}` : ""}. Scan the next unit's tag.`);
+    un.pending = tag.n;
+    if (!un.plan.tablets) return labelUnit(tag.n, "");
+    return setUnitMsg("info", `Unit ${tag.n}: reader …${u.reader.slice(-5)}.`, "Now scan the tablet going in this unit.");
+  }
+  if (!un.pending) return setUnitMsg("bad", "Scan the unit's tag first.", "Then its tablet.");
+  un.busy = true;
+  try {
+    const c = await checkUnitSerial(code, "tablet");
+    if (c.bad) return setUnitMsg("bad", ...c.bad);
+    const dup = un.units.find((u) => u.tablet === c.serial && u.n !== un.pending);
+    if (dup) return setUnitMsg("bad", `Tablet ${c.serial} is already in unit ${dup.n}.`, "Scan a different tablet.");
+    un.busy = false;
+    await labelUnit(un.pending, c.serial, c.note);
+  } finally { un.busy = false; }
+}
+async function labelUnit(n, tablet, note = "") {
+  const u = un.units.find((x) => x.n === n), o = un.order;
+  const values = { order: String(o.number), sumup: u.reader, ...(tablet ? { tablet } : {}) };
+  un.busy = true;
+  try {
+    if (!(await doPrint("all", values, 1, true))) return;
+    overlay("Printed ✓", "Recording in Payaz Stock…", false, true);
+    const d = await recordDispatch(values);
+    if (d.queued.length) d.problems.push(`No internet: ${d.queued.join(" and ")} will be recorded in Payaz Stock automatically as soon as it's back.`);
+    let r;
+    try { r = await saveUnit("label", n, { tablet }); }
+    catch (e) { return overlay(`Unit ${n} label printed, but not saved`, `${friendlyError(e)}\nScan its tag and tablet again (the label can be printed again).`, true); }
+    un.pending = 0;
+    if (r.done) {
+      oData.loaded && loadOrders(false);
+      const fin = () => { un.order = null; openOrders("done"); };
+      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length);
+      $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; fin(); };
+      return;
+    }
+    if (d.problems.length) overlay(`Unit ${n} printed, but check this`, d.problems.join("\n"), true); else hideOverlay();
+    setUnitMsg("ok", `✓ Unit ${n} labelled.${note ? "" : ""}`, `${note ? note + " " : ""}Stick its Order Label over the unit tag, then scan the next unit's tag.`);
+  } finally { un.busy = false; drawUnits(); }
+}
+$("#unBack").onclick = () => leaveUnits();
+$("#unNext").onclick = () => {
+  if ($("#unNext").disabled || !un.order) return;
+  if (un.phase === "label") return openUnits(un.order, "tag"); // some readers not tagged yet
+  if (un.order.stage === "to_label") return openUnits(un.order, "label");
+  leaveUnits();
+};
+function leaveUnits() {
+  const o = un.order;
+  un.order = null;
+  if (un.phase === "tag" && mk.order && o && o.stage !== "to_label") { $("#hdrTitle").textContent = `Making #${mk.order.number}`; if (o) mk.order.units = o.units; show("make"); return drawMake(); }
+  loadOrders(false); openOrders(o && o.stage === "to_label" ? "to_label" : "to_make");
+}
+$("#mkUnits").onclick = () => { if (mk.order) openUnits(mk.order, "tag"); };
 
 /* ---------- picking one order ---------- */
 async function openPick(o, takeOver = false) {

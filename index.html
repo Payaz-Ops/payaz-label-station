@@ -505,6 +505,11 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .o-step .bx { width: 42px; height: 42px; border-radius: 10px; border: 3px solid var(--line); display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 900; color: #fff; flex: none; }
 .o-step.done { background: #f3faec; border-color: #c4e3a3; } .o-step.done .bx { background: #4D8B1F; border-color: #4D8B1F; }
 .o-step .tx { font-size: 20px; font-weight: 800; color: var(--navy); }
+.u-row { background: #fff; border: 3px solid var(--line); border-radius: var(--r); padding: 10px 14px; display: flex; align-items: center; gap: 14px; }
+.u-row.done { background: #f3faec; border-color: #c4e3a3; } .u-row.now { border-color: #00a0ab; background: #e3f6f7; }
+.u-row .un { font-size: 22px; font-weight: 900; color: var(--navy); width: 92px; flex: none; }
+.u-row .ud { flex: 1; font-size: 16px; font-weight: 700; color: var(--muted); } .u-row .ud b { color: var(--navy); }
+.u-row button { font-size: 15px; font-weight: 800; padding: 8px 12px; border-radius: 10px; border: 2px solid var(--line); background: #fff; color: var(--navy); }
 .o-step .why { display: block; font-size: 13px; font-weight: 700; color: var(--muted); margin-top: 2px; }
 .o-used { font-size: 15px; font-weight: 600; color: var(--muted); margin-top: 8px; border-top: 2px solid var(--line); padding-top: 8px; }
 
@@ -715,7 +720,17 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
     <div class="o-card o-prog" id="mkProg"></div>
     <div id="mkMsg"></div>
     <div class="o-parts" id="mkSteps"></div>
-    <div class="o-btnrow"><button class="o-ghost" id="mkPause">Pause, finish later</button><button class="o-go" id="mkDone">Made</button></div>
+    <div class="o-btnrow"><button class="o-ghost" id="mkPause">Pause, finish later</button><button class="o-ghost" id="mkUnits" style="display:none"></button><button class="o-go" id="mkDone">Made</button></div>
+  </div>
+</section>
+
+<section id="units" class="screen">
+  <div class="o-col" style="width:34%" id="unLeft"></div>
+  <div class="o-col" style="flex:1">
+    <div class="o-card o-prog" id="unProg"></div>
+    <div id="unMsg"></div>
+    <div class="o-parts" id="unList"></div>
+    <div class="o-btnrow"><button class="o-ghost" id="unBack">Back</button><button class="o-go" id="unNext"></button></div>
   </div>
 </section>
 

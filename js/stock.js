@@ -703,6 +703,8 @@ export const stock = {
   },
   /** Undo Made (before the Order Label is printed): parts back into stock, order back to To make. */
   undoMade(orderId) { return this.ordersApi("undo-made", { orderId, device: this.deviceName }); },
+  /** Multi-unit orders. action "tag" (reader), "untag", or "label" (tablet). Returns { units, done }. */
+  unitOrder(orderId, action, n, total, reader = "", tablet = "") { return this.ordersApi("unit", { orderId, action, n, total, reader, tablet, device: this.deviceName }); },
   /** An Order Label was printed: marks the website order with that number as done (if it was made). */
   labelledOrder(number, sumup, tablet) { return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }); },
   /** An order on the Orders list (not yet made) with this order number, or null. */

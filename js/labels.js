@@ -269,7 +269,8 @@ function layoutStock(ctx, values, cx, x0, w, y0, h, unit, codeStyle = "barcode")
   const items = [], gaps = [];
   nameLines.forEach((l, i) => { items.push(["line", l]); gaps.push(i < nameLines.length - 1 ? Math.round(unit * 0.02) : g); });
   if (location) {
-    items.push(["line", fitRuns((s) => [["Location:", Math.round(s * 0.75), Math.round(s * 0.25)], [location, s, 0]], Math.round(unit * 0.085), w)]);
+    const tag = values.locLabel === undefined ? "Location:" : values.locLabel; // unit tags have no "Location:"
+    items.push(["line", fitRuns((s) => [...(tag ? [[tag, Math.round(s * 0.75), Math.round(s * 0.25)]] : []), [location, s, 0]], Math.round(unit * 0.085), w)]);
     gaps.push(g);
   }
   if (code && codeStyle === "qr") {
@@ -337,6 +338,10 @@ export function renderLabel(kind, values, { widthMm = 40, heightMm = 30, rotate 
     layoutDamage(ctx, values, cx, x0, w, y0, h, unit, when);
   } else if (kind === "stock") {
     layoutStock(ctx, values, cx, x0, w, y0, h, unit, stockCode);
+  } else if (kind === "unit") {
+    // Unit tag for a multi-unit order: order number, "Unit 2 of 4 · Reader …48433", and a barcode
+    // (UNIT-<order>-<n>) scanned later to print that unit's Order Label
+    layoutStock(ctx, { name: values.order, location: `Unit ${values.n} of ${values.total}${values.reader ? ` \u00b7 Reader \u2026${String(values.reader).slice(-5)}` : ""}`, locLabel: "", code: values.code }, cx, x0, w, y0, h, unit, "barcode");
   } else if (kind === "all") {
     const sections = ["order", "sumup", "tablet"].filter((s) => values[s]);
     layoutCombined(ctx, sections.length ? sections : ["order"], values, cx, x0, w, y0, h, unit, date, hd);
