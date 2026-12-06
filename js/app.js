@@ -638,6 +638,47 @@ $("#clearBtn").onclick = () => { vals[active] = ""; if (active in serialInfo) se
 $("#cMinus").onclick = () => { copies = Math.max(1, copies - 1); render(); };
 $("#cPlus").onclick = () => { copies = Math.min(20, copies + 1); render(); };
 
+/* ---------- parts checklist labels (50 x 80 mm) ----------
+   Stuck on a product's box: tick each part as it goes in. Add more products to CHECKLISTS. */
+const CHECKLISTS = [
+  { title: "Payaz GO", colours: ["White", "Black"], parts: ["Handle", "Legs", "Back Plate", "Card Insert", "Top Tray", "Card Cover", "Front Cover"] },
+];
+const ck = { i: 0, colour: "", copies: 1 };
+const ckValues = () => ({ ...CHECKLISTS[ck.i], colour: ck.colour });
+const ckLabel = () => renderLabel("checklist", ckValues(), { widthMm: 50, heightMm: 80, rotate: settings.rotate });
+function openChecklist() {
+  ck.copies = 1;
+  $("#hdrTitle").textContent = "Parts checklist"; show("check"); poke(); drawChecklist();
+}
+function drawChecklist() {
+  const list = CHECKLISTS[ck.i];
+  $("#ckProducts").innerHTML = CHECKLISTS.map((c, i) => `<button class="chip ${i === ck.i ? "on" : ""}" data-ck="${i}">${esc(c.title)}</button>`).join("");
+  $("#ckColours").innerHTML = [...list.colours, ""].map((c) => `<button class="chip ${ck.colour === c ? "on" : ""}" data-cc="${esc(c)}">${c ? esc(c) : "Leave blank (tick by hand)"}</button>`).join("");
+  $("#ckProducts").querySelectorAll("[data-ck]").forEach((b) => (b.onclick = () => { ck.i = +b.dataset.ck; if (!CHECKLISTS[ck.i].colours.includes(ck.colour)) ck.colour = ""; drawChecklist(); }));
+  $("#ckColours").querySelectorAll("[data-cc]").forEach((b) => (b.onclick = () => { ck.colour = b.dataset.cc; drawChecklist(); }));
+  const m = printer.media;
+  $("#ckNote").textContent = m && m.widthMm && m.lengthMm && !(m.widthMm === 50 && m.lengthMm === 80)
+    ? `⚠ The printer has ${m.widthMm} × ${m.lengthMm} mm labels in. Put the 50 × 80 mm labels in first.`
+    : "Uses the 50 × 80 mm labels: put them in the printer first.";
+  $("#ckCopies").textContent = ck.copies;
+  $("#ckPreview").replaceChildren(ckLabel().canvas);
+}
+$("#goCheck").onclick = openChecklist;
+$("#ckMinus").onclick = () => { ck.copies = Math.max(1, ck.copies - 1); drawChecklist(); };
+$("#ckPlus").onclick = () => { ck.copies = Math.min(50, ck.copies + 1); drawChecklist(); };
+$("#ckPrint").onclick = async () => {
+  overlay("Connecting…", "", false, true);
+  try {
+    if (!printer.connected) await connectFromTap();
+    await printer.print(ckLabel().bitmap, { copies: ck.copies, density: settings.density, onProgress: (msg) => overlay(msg, "", false, true) });
+    overlay("Printed ✓", `${ck.copies} × ${CHECKLISTS[ck.i].title} checklist`, false, true); setTimeout(hideOverlay, 1200);
+  } catch (err) {
+    if (!printer.connected && (err.code === "location" || err.code === "notfound" || err.name === "NotFoundError" || /isn't the label printer/.test(err.message))) connectError(err);
+    else overlay("Couldn't print", (err && err.message) || String(err), true);
+  }
+  drawChecklist();
+};
+
 /* ---------- printer status ---------- */
 function drawPrinter() {
   const ok = printer.connected;

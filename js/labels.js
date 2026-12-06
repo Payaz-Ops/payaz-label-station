@@ -319,6 +319,63 @@ function layoutDamage(ctx, values, cx, x0, w, y0, h, unit, when) {
   stack(ctx, cx, x0, w, y0, h, items, gaps, 1.4);
 }
 
+// Parts checklist (50 x 80 mm, upright), like the sheets stuck on product boxes: product name,
+// "PARTS CHECKLIST" with colour boxes (the chosen colour ticked), then a tick box per part.
+function drawBox(ctx, x, y, size, ticked) {
+  ctx.lineWidth = Math.max(2, Math.round(size * 0.1));
+  ctx.strokeRect(x, y, size, size);
+  if (!ticked) return;
+  ctx.lineWidth = Math.max(3, Math.round(size * 0.16));
+  ctx.beginPath(); ctx.moveTo(x + size * 0.2, y + size * 0.52); ctx.lineTo(x + size * 0.42, y + size * 0.76); ctx.lineTo(x + size * 0.82, y + size * 0.22); ctx.stroke();
+}
+function fitText(ctx, text, size, maxW) {
+  let s = size;
+  for (; s > 8; s--) { ctx.font = fontCss(s); if (ctx.measureText(text).width <= maxW) break; }
+  return s;
+}
+function layoutChecklist(ctx, values, W, H) {
+  const title = (values.title || "Product").trim().toUpperCase();
+  const parts = (values.parts || []).filter(Boolean);
+  const colours = values.colours || [];
+  ctx.fillStyle = "#000"; ctx.strokeStyle = "#000"; ctx.textBaseline = "alphabetic"; ctx.lineJoin = "round"; ctx.lineCap = "round";
+  const m = Math.round(W * 0.03), r = Math.round(W * 0.04);
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.roundRect(m, m, W - 2 * m, H - 2 * m, r); ctx.stroke();
+  const x0 = m + Math.round(W * 0.06), x1 = W - m - Math.round(W * 0.06), w = x1 - x0;
+  let y = m + Math.round(H * 0.035);
+  // Product name
+  let ts = fitText(ctx, title, Math.round(W * 0.15), w);
+  ctx.font = fontCss(ts); y += Math.round(ts * 0.95); ctx.fillText(title, x0, y);
+  // PARTS CHECKLIST + colour boxes
+  y += Math.round(H * 0.045);
+  const ls = Math.round(W * 0.05), bs = Math.round(ls * 1.05);
+  ctx.font = fontCss(ls);
+  const cw = colours.map((c) => bs + 6 + ctx.measureText(c).width);
+  const colW = cw.reduce((a, b) => a + b, 0) + Math.max(0, colours.length - 1) * 12;
+  const lblS = fitText(ctx, "PARTS CHECKLIST", ls, Math.max(40, w - colW - 14));
+  ctx.font = fontCss(lblS); ctx.fillText("PARTS CHECKLIST", x0, y);
+  ctx.font = fontCss(ls);
+  let cx = x1 - colW;
+  colours.forEach((c, i) => { drawBox(ctx, cx, y - bs + 2, bs, values.colour === c); ctx.fillText(c, cx + bs + 6, y); cx += cw[i] + 12; });
+  // Rule
+  y += Math.round(H * 0.03);
+  ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+  // Parts, spread over the space left above the footer
+  const fs = Math.round(W * 0.036), footY = H - m - Math.round(H * 0.035);
+  const top = y + Math.round(H * 0.025), avail = footY - fs - Math.round(H * 0.02) - top;
+  const n = Math.max(1, parts.length), row = Math.min(Math.round(H * 0.095), avail / n);
+  const ps = Math.max(10, Math.min(Math.round(W * 0.08), Math.round(row * 0.62))), pb = Math.round(ps * 0.95);
+  parts.forEach((t, i) => {
+    const ry = top + row * i + (row - pb) / 2;
+    drawBox(ctx, x0, ry, pb, false);
+    const s = fitText(ctx, t, ps, w - pb - 14);
+    ctx.font = fontCss(s); ctx.fillText(t, x0 + pb + 14, ry + pb * 0.82);
+  });
+  // Footer
+  const fts = fitText(ctx, "Tick each part as you place it in the box.", fs, w);
+  ctx.font = fontCss(fts); ctx.fillText("Tick each part as you place it in the box.", x0, footY);
+}
+
 // landscape: draw the label sideways (heightMm wide, widthMm tall), e.g. a stock
 // label across a 50 x 80 mm label, then turn it a quarter turn for the printer:
 // "right" (or true) turns it clockwise, "left" anticlockwise.
@@ -334,7 +391,9 @@ export function renderLabel(kind, values, { widthMm = 40, heightMm = 30, rotate 
   const unit = Math.min(H, W * 0.75);
   const date = [[formatDate(when), Math.max(11, Math.round(unit * 0.07)), 0]];
   const hd = lineHeight(date);
-  if (kind === "damage") {
+  if (kind === "checklist") {
+    layoutChecklist(ctx, values, W, H);
+  } else if (kind === "damage") {
     layoutDamage(ctx, values, cx, x0, w, y0, h, unit, when);
   } else if (kind === "stock") {
     layoutStock(ctx, values, cx, x0, w, y0, h, unit, stockCode);
