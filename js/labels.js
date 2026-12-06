@@ -287,6 +287,48 @@ function layoutStock(ctx, values, cx, x0, w, y0, h, unit, codeStyle = "barcode")
   stack(ctx, cx, x0, w, y0, h, items, gaps);
 }
 
+// Custom label: the typed name / text / number large (wrapped onto up to 3 lines),
+// then the product's serial number with its barcode, then the date.
+function layoutCustom(ctx, values, cx, x0, w, y0, h, unit, date, hd) {
+  const text = String(values.text || "").trim(), serial = String(values.serial || "").trim();
+  const g = Math.round(unit * 0.05), gIn = Math.round(unit * 0.025);
+  const items = [], gaps = [];
+  let serialLine = null, minBar = 0;
+  if (serial) {
+    serialLine = fitRuns((s) => [["Serial:", Math.round(s * 0.7), Math.round(s * 0.3)], [serial, s, 0]], Math.round(unit * 0.1), w);
+    minBar = unit * 0.2;
+  }
+  if (text) {
+    const budget = h - hd - g - (serial ? lineHeight(serialLine) + gIn + minBar + g : 0);
+    const words = text.split(/\s+/);
+    const wrap = (size) => {
+      const lines = []; let cur = "";
+      for (const wd of words) {
+        const t = cur ? cur + " " + wd : wd;
+        if (cur && measure(t, size).w > w) { lines.push(cur); cur = wd; } else cur = t;
+      }
+      lines.push(cur);
+      return lines;
+    };
+    let size = Math.round(unit * (serial ? 0.22 : 0.32)), lines;
+    for (; size > 10; size--) {
+      lines = wrap(size);
+      const lh = Math.round(size * 0.18);
+      if (lines.length <= 3 && lines.every((l) => measure(l, size).w <= w) && lines.reduce((a, l) => a + lineHeight([[l, size, 0]]), 0) + lh * (lines.length - 1) <= budget) break;
+    }
+    lines = lines || wrap(size);
+    lines.forEach((l, i) => { items.push(["line", fitRuns((s) => [[l, s, 0]], size, w)]); gaps.push(i < lines.length - 1 ? Math.round(size * 0.18) : g); });
+  }
+  if (serial) {
+    const used = items.reduce((a, it) => a + lineHeight(it[1]), 0) + gaps.reduce((a, b) => a + b, 0) + lineHeight(serialLine) + gIn + g + hd;
+    items.push(["line", serialLine]); gaps.push(gIn);
+    items.push(["bar", serial, Math.max(0, Math.min(h - used, unit * 0.3))]); gaps.push(g);
+  }
+  if (!items.length) { items.push(["line", [["Custom label", Math.round(unit * 0.15), 0]]]); gaps.push(g); }
+  items.push(["line", date]);
+  stack(ctx, cx, x0, w, y0, h, items, gaps);
+}
+
 export function formatDate(d = new Date()) {
   const p = (n) => String(n).padStart(2, "0");
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
@@ -393,6 +435,8 @@ export function renderLabel(kind, values, { widthMm = 40, heightMm = 30, rotate 
   const hd = lineHeight(date);
   if (kind === "checklist") {
     layoutChecklist(ctx, values, W, H);
+  } else if (kind === "custom") {
+    layoutCustom(ctx, values, cx, x0, w, y0, h, unit, date, hd);
   } else if (kind === "damage") {
     layoutDamage(ctx, values, cx, x0, w, y0, h, unit, when);
   } else if (kind === "stock") {

@@ -31,8 +31,16 @@ const MODES = {
       { k: "code", label: "Stock Code:", ph: "Scan or type the code", type: "scan" },
     ],
   },
+  // Any name / text / number, plus (optional) a product's serial number: printing takes it off stock
+  custom: {
+    title: "Custom Label", logged: false,
+    fields: [
+      { k: "text", label: "Name / Text / Number:", ph: "Tap here, then type", type: "text" },
+      { k: "serial", label: "Product Serial Number (optional):", ph: "Scan the product", type: "scan" },
+    ],
+  },
 };
-const vals = { order: "", sumup: "", tablet: "", name: "", location: "", code: "" };
+const vals = { order: "", sumup: "", tablet: "", name: "", location: "", code: "", text: "", serial: "" };
 let mode = "order", active = null, copies = 1, typing = false, caseMode = "Abc", idleTimer = null;
 const fields = () => MODES[mode].fields;
 const fieldOf = (k) => fields().find((f) => f.k === k);
@@ -120,16 +128,18 @@ $("#alertBtn").onclick = () => {
 // Order labels: one box filled -> that label on its own; two or three -> one combined label.
 function printKind() {
   if (mode === "stock") return "stock";
+  if (mode === "custom") return "custom";
   const filled = ["order", "sumup", "tablet"].filter((f) => vals[f]);
   return filled.length > 1 ? "all" : filled[0] || active;
 }
-const canPrint = () => mode === "stock" ? !!(vals.name || vals.code) : ["order", "sumup", "tablet"].some((f) => vals[f]);
+const canPrint = () => mode === "stock" ? !!(vals.name || vals.code) : mode === "custom" ? !!(vals.text.trim() || vals.serial) : ["order", "sumup", "tablet"].some((f) => vals[f]);
 function openMode(m) {
   mode = m; copies = 1; typing = false;
+  if (m === "custom") { vals.text = ""; vals.serial = ""; serialInfo.serial = null; }
   if (m === "order") syncLabels().then(() => { if (mode === "order" && $("#edit").classList.contains("on")) render(); }); // "already printed" covers every tablet
   $("#fields").innerHTML = fields().map((f) =>
     `<button class="field" data-f="${f.k}"><div class="lbl">${f.label}</div><div class="val"></div>` +
-    (mode === "order" && (f.type === "scan" || f.k === "order") ? `<div class="sstat" data-s="${f.k}"></div>` : "") + `</button>`).join("");
+    ((mode === "order" && (f.type === "scan" || f.k === "order")) || (mode === "custom" && f.type === "scan") ? `<div class="sstat" data-s="${f.k}"></div>` : "") + `</button>`).join("");
   $("#fields").querySelectorAll(".field").forEach((b) => (b.onclick = () => setActive(b.dataset.f)));
   $("#fields").style.cssText = "display:flex;flex-direction:column;gap:8px";
   setActive(fields()[0].k);
@@ -181,7 +191,7 @@ function render() {
   if (kbdOn) buildKbd($("#kbd"), { scanKey: type === "scan" });
   $("#copies").textContent = copies;
   $("#printBtn").disabled = !canPrint();
-  $("#hdrTitle").textContent = mode === "stock" ? "Stock Label" : printKind() === "all" ? "Order Label (combined)" : "Order Label";
+  $("#hdrTitle").textContent = mode === "stock" ? "Stock Label" : mode === "custom" ? "Custom Label" : printKind() === "all" ? "Order Label (combined)" : "Order Label";
   clearTimeout(prevTimer);
   prevTimer = setTimeout(() => {
     const { canvas, thinBars } = makeLabel(printKind(), vals);
@@ -268,7 +278,7 @@ $("#typeBtn").onclick = () => { typing = true; render(); };
 
 /* ---------- serial numbers in Payaz Stock ---------- */
 // What Payaz Stock knows about the serial in each box: { serial, tone: ok|warn|info, text }
-const serialInfo = { sumup: null, tablet: null };
+const serialInfo = { sumup: null, tablet: null, serial: null };
 const stockLinked = () => !!(S.user && S.isStaff && S.lookupSerial);
 const shortDate = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "");
 async function checkSerial(k) { // k can change if the unit is moved to its proper box
@@ -284,7 +294,7 @@ async function checkSerial(k) { // k can change if the unit is moved to its prop
   try {
     const u = await S.lookupSerial(serial);
     // In the wrong box for its product? Move it (or say so if that box is taken)
-    if (u && u.item_id && vals[k] === serial) {
+    if (mode !== "custom" && u && u.item_id && vals[k] === serial) {
       const right = boxForUnit(u);
       if (right !== k) {
         if (!vals[right]) {
@@ -296,8 +306,8 @@ async function checkSerial(k) { // k can change if the unit is moved to its prop
         }
       }
     }
-    if (!u) info = { tone: "info", text: "Not booked in yet. It will still be recorded on this order (stock count won't change)." };
-    else if (u.status === "in_stock") info = { tone: "ok", text: `✓ ${u.item_name}, in stock` };
+    if (!u) info = { tone: "info", text: mode === "custom" ? "Not booked in yet. Printing records it as sent (stock count won't change)." : "Not booked in yet. It will still be recorded on this order (stock count won't change)." };
+    else if (u.status === "in_stock") info = { tone: "ok", text: mode === "custom" ? `✓ ${u.item_name}, in stock: printing takes it off stock` : `✓ ${u.item_name}, in stock` };
     else if (u.status === "dispatched") info = vals.order && u.order_number === vals.order
       ? { tone: "ok", text: `✓ Already recorded on this order` }
       : { tone: "warn", text: `Already sent on order ${u.order_number} (${shortDate(u.dispatched_at)}). Check before sending.` };
@@ -340,6 +350,29 @@ async function recordDispatch(values) {
   return out;
 }
 
+/** After a Custom Label with a serial number prints: take that unit off stock.
+ *  Returns { text, bad }. */
+async function recordCustom(values) {
+  const ref = values.text || "Custom label", serial = values.serial;
+  if (!stockLinked() || !S.dispatchSerial) return { bad: true, text: `Not signed in to Payaz Stock, so ${serial} wasn't taken off stock. Tell a manager.` };
+  try {
+    if (!navigator.onLine) throw Object.assign(new Error("No internet"), { code: "unavailable" });
+    const r = await withTimeout(S.dispatchSerial(serial, ref, null, { custom: true }));
+    const nm = (r.unit && r.unit.item_name) || "Product";
+    if (r.kind === "dispatched") return { text: `${nm} ${serial} taken off stock (${ref})` };
+    if (r.kind === "same_order") return { text: `${nm} ${serial} was already taken off stock with this label` };
+    if (r.kind === "not_booked_in") return { text: `${serial} recorded as sent (${ref}). It was never booked in, so the stock count hasn't changed.` };
+    if (r.kind === "already_sent") return { bad: true, text: `${nm} ${serial} was already sent on ${r.unit.order_number || "another order"}, so it wasn't taken off stock again. A manager has been told.` };
+    return { bad: true, text: `${nm} ${serial} is recorded as ${serialStatusText(r.unit)} in Payaz Stock, so it wasn't taken off stock. ${r.unit.status === "off_site" ? "A manager must bring it back on site first." : "A manager has been told."}` };
+  } catch (e) {
+    if (isNetworkError(e)) {
+      queueAdd({ serial, order: ref, name: "Product", personId: S.person && S.person.id, custom: true });
+      return { text: `No internet: ${serial} will be taken off stock automatically as soon as it's back. No need to print again.` };
+    }
+    return { bad: true, text: `${serial} wasn't taken off stock: ${friendlyError(e)}. Tell a manager.` };
+  }
+}
+
 /* ---------- waiting to send (Order Label records made without internet) ---------- */
 // Saved on the tablet and sent automatically when the internet is back (checked every
 // 30 seconds, when the connection returns, and when someone signs in), under the
@@ -364,7 +397,7 @@ async function queueSend() {
   try {
     for (const x of queueLoad()) {
       try {
-        const r = await withTimeout(S.dispatchSerial(x.serial, x.order, x.personId));
+        const r = await withTimeout(S.dispatchSerial(x.serial, x.order, x.personId, { custom: !!x.custom }));
         // Sent (any answer from Payaz Stock counts: problems are flagged to managers there)
         queueSave(queueLoad().filter((y) => !(y.serial === x.serial && y.order === x.order)));
         if (r.kind !== "dispatched" && r.kind !== "same_order" && r.kind !== "not_booked_in")
@@ -387,7 +420,7 @@ function drawQueue() {
 }
 $("#queueBtn").onclick = async () => {
   const q = queueLoad();
-  const list = q.map((x) => `${x.name} ${x.serial} on order ${x.order} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
+  const list = q.map((x) => `${x.name} ${x.serial} ${x.custom ? "on custom label" : "on order"} ${x.order} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
   overlay(q.length ? `${q.length} waiting to send to Payaz Stock` : "Sent, but check these",
     [...list, ...(q.length ? ["", "They'll be sent automatically when the internet is back. No need to print again."] : []), ...queueNotes].join("\n"),
     !q.length, false, q.length ? { label: "Try now", run: () => queueSend() } : null);
@@ -412,6 +445,12 @@ function acceptScan(code) {
   if (mode === "stock") {
     vals.code = code;
     active = !vals.name ? "name" : !vals.location ? "location" : "code";
+  } else if (mode === "custom") {
+    vals.serial = code.toUpperCase();
+    active = vals.text.trim() ? "serial" : "text";
+    typing = false; poke(); render();
+    checkSerial("serial");
+    return;
   } else {
     code = code.toUpperCase();
     if (code === vals.sumup || code === vals.tablet) { typing = false; render(); return; } // scanned twice
@@ -613,8 +652,21 @@ function printChecks() {
 async function printNow() {
   const values = mode === "stock"
     ? { name: vals.name, location: vals.location, code: vals.code }
+    : mode === "custom" ? { text: vals.text.trim(), serial: vals.serial }
     : { order: vals.order, sumup: vals.sumup, tablet: vals.tablet };
   if (!(await doPrint(printKind(), values, copies, MODES[mode].logged))) return;
+  if (mode === "custom" && values.serial) {
+    overlay("Printed ✓", "Taking it off stock in Payaz Stock…", false, true);
+    const r = await recordCustom(values);
+    if (r.bad) {
+      overlay("Printed, but check this", r.text, true);
+      $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; home(); };
+      return;
+    }
+    overlay("Printed ✓", r.text, false, true);
+    setTimeout(() => { hideOverlay(); home(); }, 2500);
+    return;
+  }
   if (mode === "order") markWebOrderLabelled(values);
   if (mode === "order" && (values.sumup || values.tablet) && values.order) {
     overlay("Printed ✓", "Recording in Payaz Stock…", false, true);

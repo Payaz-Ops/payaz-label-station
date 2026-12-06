@@ -564,7 +564,8 @@ export const stock = {
    * as sent on the order, without changing the stock count.
    * Returns { kind: "dispatched" | "same_order" | "already_sent" | "not_in_stock" | "not_booked_in", unit }.
    */
-  async dispatchSerial(rawSerial, orderNumber, personId = null) {
+  async dispatchSerial(rawSerial, orderNumber, personId = null, opts = {}) {
+    // opts.custom: printed on a Custom Label (orderNumber is the text typed on the label)
     // Recorded under the person who printed the label (a retry may run later,
     // while someone else is using the tablet)
     const { db, who } = await this._ctx(personId);
@@ -630,12 +631,12 @@ export const stock = {
           serial_number: serial, direction: "out", quantity_delta: 1,
           location_from: item.location, location_to: "External",
           user_id: who.id, user_name: who.name,
-          reason: `[Sent on order ${order}] ${serial} (Old: ${oldQty} → New: ${newQty})`, source: "scan",
+          reason: `${opts.custom ? `[Custom label: ${order}]` : `[Sent on order ${order}]`} ${serial} (Old: ${oldQty} → New: ${newQty})`, source: "scan",
         });
         const i = this.items.findIndex((x) => x.id === item.id);
         if (i >= 0) this.items[i] = { ...this.items[i], quantity_on_hand: newQty, updated_at: now };
       }
-      event({ ...known, type: "dispatched" });
+      event({ ...known, type: "dispatched", note: opts.custom ? `Taken off stock with a Custom Label: ${order}` : undefined });
       result = { kind: "dispatched", unit: { ...unit, ...changes } };
     });
     return result;

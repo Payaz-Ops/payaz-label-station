@@ -96,6 +96,8 @@ header .icon-btn { background: rgba(255,255,255,.2); color: #fff; height: 52px; 
 .big.damage { background: linear-gradient(135deg, var(--coral), #b3263a); }
 .big.prod   { background: linear-gradient(135deg, #f59e0b, #c2410c); }
 .big.check  { background: linear-gradient(135deg, #64748b, #334155); }
+.big.custom { background: linear-gradient(135deg, #be185d, #831843); }
+.big.spare  { background: transparent; border: 3px dashed #cbd5e1; color: #94a3b8; justify-content: center; align-items: center; font-size: 20px; font-weight: 700; cursor: default; }
 #prod.on { display: flex; gap: 14px; min-height: 0; }
 .prodgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; overflow-y: auto; align-content: start; flex: 1; min-height: 0; }
 .ptile { background: var(--card); border-radius: 18px; padding: 18px 12px 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
@@ -383,6 +385,7 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .big.damage { box-shadow: inset 4px 0 0 0 #B91C1C; }
 .big.prod { box-shadow: inset 4px 0 0 0 #B45309; }
 .big.check { box-shadow: inset 4px 0 0 0 #475569; }
+.big.custom { box-shadow: inset 4px 0 0 0 #9D174D; }
 .big .soon { background: #F1F5F9; color: #64748B; border-radius: 4px; }
 /* Buttons: one solid teal; secondary grey outlined */
 .print { background: #0E6B78 !important; font-weight: 700; letter-spacing: 0; border-radius: 6px; }
@@ -424,6 +427,8 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .big.damage { background: #B42318 !important; }
 .big.prod   { background: #C2620A !important; }
 .big.check  { background: #475569 !important; }
+.big.custom { background: #9D174D !important; }
+.big.spare  { background: transparent !important; border: 3px dashed #CBD5E1 !important; color: #94A3B8 !important; }
 .big .soon { background: rgba(255,255,255,.2); color: #fff; }
 /* Big action buttons stay bold */
 .print { background: #4D8B1F !important; font-weight: 800; }
@@ -432,10 +437,13 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .whoname .av { background: #0E7C86; }
 
 /* ---------- Orders: website orders to pick (and make) ---------- */
-#home.on { grid-template-columns: 1.15fr 1fr 1fr 1fr; }
+#home.on { grid-template-columns: 1.15fr 1fr 1fr 1fr; grid-template-rows: 1fr 1fr 0.42fr; }
 #home .big { font-size: 27px; padding: 20px 22px; }
-.big.orders { background: #22385C !important; position: relative; }
-.big.orders .ocounts { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: auto; }
+#home .big.mini { justify-content: center; padding: 14px 22px; }
+#home .big.mini small { font-size: 15px; margin-top: 6px; }
+#home .big.spare { font-size: 18px; align-items: center; }
+.big.orders { grid-row: span 2; background: #22385C !important; position: relative; }
+.big.orders .ocounts { display: flex; flex-direction: column; gap: 10px; margin-bottom: auto; }
 .big.orders .ocounts span { background: rgba(255,255,255,.16); border-radius: 10px; padding: 10px 14px; font-size: 21px; font-weight: 700; }
 .big.orders .ocounts b { font-size: 30px; font-weight: 900; margin-right: 8px; }
 #orders.on { display: flex; gap: 14px; min-height: 0; }
@@ -583,7 +591,10 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
   <button class="big order"  data-go="order">Order Label<small>Order number, card reader and tablet</small></button>
   <button class="big damage" id="goDamage">Damage<small>Log damaged items and print the damage box label</small></button>
   <button class="big prod" id="goProd">Production<small>Build kits like a Giving Station: takes their parts off stock</small></button>
-  <button class="big check" id="goCheck">Checklist<small>Parts checklist labels for product boxes (50 &times; 80 mm)</small></button>
+  <button class="big check mini" id="goCheck">Checklist<small>Parts checklist labels for product boxes (50 &times; 80 mm)</small></button>
+  <button class="big custom mini" data-go="custom">Custom Label<small>Type any name or number, scan a product: it comes off stock</small></button>
+  <div class="big spare mini" aria-hidden="true">Spare</div>
+  <div class="big spare mini" aria-hidden="true">Spare</div>
 </section>
 
 <section id="check" class="screen" style="gap:18px">
