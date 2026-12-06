@@ -97,6 +97,8 @@ header .icon-btn { background: rgba(255,255,255,.2); color: #fff; height: 52px; 
 .big.prod   { background: linear-gradient(135deg, #f59e0b, #c2410c); }
 .big.check  { background: linear-gradient(135deg, #64748b, #334155); }
 .big.custom { background: linear-gradient(135deg, #be185d, #831843); }
+.big.look   { background: linear-gradient(135deg, #0369a1, #0c4a6e); }
+.big.ret    { background: linear-gradient(135deg, #a16207, #713f12); }
 .big.spare  { background: transparent; border: 3px dashed #cbd5e1; color: #94a3b8; justify-content: center; align-items: center; font-size: 20px; font-weight: 700; cursor: default; }
 #prod.on { display: flex; gap: 14px; min-height: 0; }
 .prodgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; overflow-y: auto; align-content: start; flex: 1; min-height: 0; }
@@ -386,6 +388,8 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .big.prod { box-shadow: inset 4px 0 0 0 #B45309; }
 .big.check { box-shadow: inset 4px 0 0 0 #475569; }
 .big.custom { box-shadow: inset 4px 0 0 0 #9D174D; }
+.big.look { box-shadow: inset 4px 0 0 0 #0369A1; }
+.big.ret { box-shadow: inset 4px 0 0 0 #A16207; }
 .big .soon { background: #F1F5F9; color: #64748B; border-radius: 4px; }
 /* Buttons: one solid teal; secondary grey outlined */
 .print { background: #0E6B78 !important; font-weight: 700; letter-spacing: 0; border-radius: 6px; }
@@ -428,6 +432,18 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .big.prod   { background: #C2620A !important; }
 .big.check  { background: #475569 !important; }
 .big.custom { background: #9D174D !important; }
+.big.look   { background: #0369A1 !important; }
+.big.ret    { background: #92400E !important; }
+.lk-card { background: #fff; border: 2px solid var(--line); border-radius: var(--r); padding: 14px 18px; display: flex; flex-direction: column; gap: 6px; }
+.lk-card h3 { margin: 0; font-size: 22px; font-weight: 900; color: var(--navy); }
+.lk-card .st { font-size: 19px; font-weight: 800; }
+.lk-card .st.ok { color: #3c6b12; } .lk-card .st.warn { color: #b3263a; } .lk-card .st.info { color: var(--muted); }
+.lk-card .ln { font-size: 16px; color: #334155; }
+.lk-hist { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
+.lk-hist div { font-size: 15px; color: #334155; } .lk-hist b { color: #0F172A; }
+.lk-tools { display: flex; gap: 10px; }
+.lk-tools .search { flex: 1; }
+.lk-tools button.cam { padding: 0 22px; font-size: 18px; font-weight: 800; background: #eef2f6; border-radius: var(--r); }
 .big.spare  { background: transparent !important; border: 3px dashed #CBD5E1 !important; color: #94A3B8 !important; }
 .big .soon { background: rgba(255,255,255,.2); color: #fff; }
 /* Big action buttons stay bold */
@@ -593,8 +609,8 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
   <button class="big prod" id="goProd">Production<small>Build kits like a Giving Station: takes their parts off stock</small></button>
   <button class="big check mini" id="goCheck">Checklist<small>Parts checklist labels for product boxes (50 &times; 80 mm)</small></button>
   <button class="big custom mini" data-go="custom">Custom Label<small>Type any name or number, scan a product: it comes off stock</small></button>
-  <div class="big spare mini" aria-hidden="true">Spare</div>
-  <div class="big spare mini" aria-hidden="true">Spare</div>
+  <button class="big look mini" id="goLook">Look up<small>Scan a serial or order: where it is, its history and warranty</small></button>
+  <button class="big ret mini" id="goRet">Returns<small>Book in a unit that's come back and print a Returned label</small></button>
 </section>
 
 <section id="check" class="screen" style="gap:18px">
@@ -610,6 +626,31 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
     <div class="actions">
       <div class="copies"><button id="ckMinus">&minus;</button><span><small>COPIES</small><b id="ckCopies">1</b></span><button id="ckPlus">+</button></div>
       <button class="print" id="ckPrint">PRINT</button>
+    </div>
+  </div>
+</section>
+
+<section id="look" class="screen" style="flex-direction:column;gap:12px">
+  <div class="lk-tools"><button class="search" id="lkBtn"><span>&#128269;</span><span id="lkText"></span></button><button class="cam" id="lkCam">&#128247; Camera</button></div>
+  <div id="lkOut" style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px"></div>
+</section>
+
+<section id="ret" class="screen" style="gap:18px">
+  <div class="left" style="max-width:420px;display:flex;flex-direction:column;gap:12px">
+    <div class="lk-tools"><button class="search" id="rtBtn"><span>&#128269;</span><span id="rtText"></span></button><button class="cam" id="rtCam">&#128247;</button></div>
+    <div id="rtUnit" style="display:flex;flex-direction:column;gap:10px"></div>
+    <div class="preview" id="rtPreview"></div>
+  </div>
+  <div class="right">
+    <div class="panel" style="gap:14px; overflow-y:auto">
+      <div class="o-small" style="font-weight:800">WHY HAS IT COME BACK?</div>
+      <div class="chips" id="rtReasons"></div>
+      <div class="o-small" style="font-weight:800">WHERE DOES IT GO?</div>
+      <div class="chips" id="rtDest"></div>
+      <div class="o-small" id="rtNote" style="font-size:16px"></div>
+    </div>
+    <div class="actions">
+      <button class="print" id="rtGo">BOOK RETURN AND PRINT</button>
     </div>
   </div>
 </section>

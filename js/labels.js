@@ -435,6 +435,9 @@ export function renderLabel(kind, values, { widthMm = 40, heightMm = 30, rotate 
   const hd = lineHeight(date);
   if (kind === "checklist") {
     layoutChecklist(ctx, values, W, H);
+  } else if (kind === "returned") {
+    // Returned unit: RETURNED, the reason and date, and the serial with its barcode
+    layoutStock(ctx, { name: "RETURNED", location: `${values.reason || ""}${values.reason ? " \u00b7 " : ""}${formatDate(when)}`, locLabel: "", code: values.serial || "" }, cx, x0, w, y0, h, unit, "barcode");
   } else if (kind === "custom") {
     layoutCustom(ctx, values, cx, x0, w, y0, h, unit, date, hd);
   } else if (kind === "damage") {

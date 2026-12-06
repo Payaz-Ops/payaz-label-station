@@ -772,7 +772,14 @@ export const stock = {
    * order goes back into stock (+1, with a history entry), ready for another order.
    * Returns { kind: "returned" | "not_on_order" | "unknown", unit, newQty }.
    */
-  async cancelDispatch(rawSerial, orderNumber) {
+  /** Everything that happened to a serial (booked in, sent, returned...), newest first. */
+  async serialHistory(rawSerial) {
+    init();
+    const snap = await getDocs(query(collection(db, "serial_events"), where("serial_key", "==", this.serialKey(rawSerial))));
+    return snap.docs.map((d) => d.data()).sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
+  },
+  /** Undo a unit being sent: back in stock (+1). note: why (default "Order … cancelled"; Returns gives the reason). */
+  async cancelDispatch(rawSerial, orderNumber, why = "") {
     init();
     if (!this.user) throw new Error("Sign in to the stock app first.");
     const serial = this.normaliseSerial(rawSerial), key = this.serialKey(rawSerial);
@@ -787,7 +794,7 @@ export const stock = {
       if (u.status !== "dispatched" || String(u.order_number || "").trim() !== order) { out = { kind: "not_on_order", unit: u }; return; }
       const itemRef = u.item_id ? doc(db, "items", u.item_id) : null;
       const is = itemRef ? await tx.get(itemRef) : null;
-      const now = new Date().toISOString(), note = `Order ${order} cancelled`;
+      const now = new Date().toISOString(), note = why || `Order ${order} cancelled`;
       tx.update(unitRef, { status: "in_stock", returned_at: now, returned_by_id: who.id, returned_by_name: who.name, note, updated_at: now });
       let newQty = null;
       if (is && is.exists()) {

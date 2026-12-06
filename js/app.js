@@ -507,6 +507,12 @@ document.addEventListener("keydown", (e) => {
     keyInput(e, { onScan: (c) => pickScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) pickScan(c.trim()); }, onDelete: () => {} });
     return;
   }
+  if ($("#look").classList.contains("on") || $("#ret").classList.contains("on")) {
+    if ($("#overlay").classList.contains("on")) return;
+    const go = $("#look").classList.contains("on") ? lookUp : retScan;
+    keyInput(e, { onScan: (c) => go(c.trim()), onType: (c) => { if (c.trim().length >= 4) go(c.trim()); }, onDelete: () => {} });
+    return;
+  }
   if ($("#log").classList.contains("on")) {
     keyInput(e, { onScan: (c) => setSearch(c.trim()), onType: (c) => setSearch(search + c), onDelete: () => setSearch(search.slice(0, -1)) });
     return;
@@ -736,6 +742,155 @@ $("#ckPrint").onclick = async () => {
     else overlay("Couldn't print", (err && err.message) || String(err), true);
   }
   drawChecklist();
+};
+
+/* ---------- Look up: scan a serial, order number or stock code ----------
+   Shows what Payaz Stock knows: the unit (product, where it is, its order, warranty and full
+   history), Order / Custom Labels printed with it, a stock item, and a website order. */
+const EVENT_TEXT = {
+  received: "Booked in", dispatched: "Sent", damaged: "Damaged", returned: "Returned / back in stock", cancelled: "Booking cancelled",
+  not_booked_in: "Sent (never booked in)", already_sent: "Scanned again (already sent)", not_in_stock: "Scanned but not in stock",
+  missing: "Missing in a stock check", found: "Found again", written_off: "Written off", off_site: "Taken off site", on_site: "Back on site",
+};
+const longDate = (iso) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+let lkSeq = 0;
+function openLook() {
+  serialTyped = ""; $("#hdrTitle").textContent = "Look up"; show("look"); poke();
+  $("#lkText").innerHTML = '<span class="ph">Scan or tap to type a serial number, order number or stock code</span>';
+  $("#lkOut").innerHTML = '<div class="o-small" style="font-size:18px;padding:8px">Scan a card reader, tablet or any product with the barcode scanner (or the camera), or type an order number.</div>';
+}
+$("#goLook").onclick = openLook;
+$("#lkBtn").onclick = () => { searchTarget = "look"; serialTyped = ""; drawTyper(); $("#typer").classList.add("on"); };
+$("#lkCam").onclick = () => scanWithCamera((c) => lookUp(c.trim()));
+async function lookUp(raw) {
+  const code = String(raw || "").trim().replace(/[^\x20-\x7E]/g, "").toUpperCase().slice(0, 40);
+  if (code.length < 2) return;
+  const seq = ++lkSeq; poke();
+  $("#lkText").innerHTML = `<b>${esc(code)}</b>`;
+  $("#lkOut").innerHTML = '<div class="o-small" style="font-size:18px;padding:8px">Looking it up…</div>';
+  const cards = [];
+  const linked = stockLinked();
+  const [unit, hist, live] = await Promise.all([
+    linked ? withTimeout(S.lookupSerial(code)).catch(() => undefined) : null,
+    linked ? withTimeout(S.serialHistory(code)).catch(() => []) : [],
+    linked && S.liveOrderByNumber ? withTimeout(S.liveOrderByNumber(code), 6000).catch(() => null) : null,
+  ]);
+  if (seq !== lkSeq) return;
+  const labels = loadLog().filter((e) => [e.order, e.sumup, e.tablet].some((v) => String(v || "").trim().toUpperCase() === code)).sort((a, b) => b.ts.localeCompare(a.ts));
+  if (unit) {
+    const u = unit, st = unitState(u);
+    const sentLabel = u.status === "dispatched" ? labels.find((e) => (e.sumup === code || e.tablet === code) && !e.cancelled && e.kind !== "custom") : null;
+    const w = u.status === "dispatched" ? warrantyFrom(sentLabel ? sentLabel.ts : u.dispatched_at) : null;
+    cards.push(`<div class="lk-card"><h3>${esc(u.item_name || "Unknown product")} <span style="font-weight:600;color:var(--muted)">${esc(u.serial_number || code)}</span></h3>
+      <div class="st ${st.tone}">${esc(st.text)}</div>
+      ${u.status === "dispatched" ? `<div class="ln">Sent on <b>${esc(u.order_number || "?")}</b> ${esc(shortDate(u.dispatched_at))}${u.dispatched_by_name ? ` by ${esc(u.dispatched_by_name)}` : ""}</div>` : ""}
+      ${w ? `<div class="ln">Warranty until <b>${esc(w.text)}</b>${w.expired ? ' <span style="color:#b3263a;font-weight:700">(expired)</span>' : ""}</div>` : ""}
+      ${u.received_at && u.received_mode !== "not_booked_in" ? `<div class="ln">Booked in ${esc(shortDate(u.received_at))}${u.received_by_name ? ` by ${esc(u.received_by_name)}` : ""}</div>` : ""}
+      ${hist.length ? `<div class="lk-hist">${hist.slice(0, 20).map((h) => `<div><b>${esc(longDate(h.timestamp))}</b> · ${esc(EVENT_TEXT[h.type] || h.type)}${h.order_number ? ` (${esc(h.order_number)})` : ""}${h.note && h.type !== "dispatched" ? `: ${esc(h.note)}` : ""}${h.user_name ? ` · ${esc(h.user_name)}` : ""}</div>`).join("")}</div>` : ""}
+      ${u.status === "dispatched" ? `<div><button class="chip" id="lkRet">Book this in as a return</button></div>` : ""}</div>`);
+  }
+  labels.slice(0, 10).forEach((e) => {
+    const r = logRow(e);
+    cards.push(`<div class="lk-card"><h3>${r.custom ? "Custom label" : "Order label"}: ${esc(r.order || "-")}</h3>
+      <div class="ln">Printed ${esc(r.date)}${r.by ? ` by ${esc(r.by)}` : ""}${r.device ? ` (${esc(r.device)})` : ""}</div>
+      <div class="ln">Card reader <b>${esc(r.sumup || "-")}</b> · Tablet <b>${esc(r.tablet || "-")}</b></div>
+      <div class="ln">${r.cancelled ? `<span style="color:#b3263a;font-weight:700">Cancelled ${esc(r.cancelled)}</span>` : r.custom ? "" : `Warranty until <b>${esc(r.warranty)}</b>${r.expired ? " (expired)" : ""}`}</div></div>`);
+  });
+  if (live) cards.push(`<div class="lk-card"><h3>Website order ${esc(live.number)}</h3><div class="st info">On the Orders list: ${live.on_hold ? "On hold" : live.stage === "to_make" ? "To make" : "To pick"}</div>${live.customer ? `<div class="ln">${esc(live.customer)}</div>` : ""}</div>`);
+  const item = S.findByCode && S.items && S.items.length ? S.findByCode(code) : null;
+  if (item) cards.push(`<div class="lk-card"><h3>${esc(item.name)}</h3><div class="ln">Stock item · <b>${onSite(item)}</b> on site${offSite(item) ? `, ${offSite(item)} off site` : ""}${item.location ? ` · ${esc(item.location)}` : ""}</div></div>`);
+  if (!cards.length) cards.push(`<div class="lk-card"><h3>Nothing found for ${esc(code)}</h3><div class="ln">${linked ? (unit === undefined ? "Couldn't reach Payaz Stock. Check the internet and try again." : "It isn't booked in, and no label on this tablet's Log has it.") : "Not signed in to Payaz Stock: only this tablet's Log was searched."}</div></div>`);
+  $("#lkOut").innerHTML = cards.join("");
+  const rb = $("#lkRet"); if (rb) rb.onclick = () => { openReturns(); retScan(code); };
+}
+function unitState(u) {
+  if (u.status === "in_stock") return { tone: "ok", text: "In stock" };
+  if (u.status === "dispatched") return { tone: "info", text: u.received_mode === "not_booked_in" ? "Sent (it was never booked in)" : "Sent to a customer" };
+  if (u.status === "off_site") return { tone: "warn", text: `Off site${u.off_site_reason ? ` (${OFF_SITE_REASONS[u.off_site_reason]}${u.off_site_taken_by ? `, taken by ${u.off_site_taken_by}` : ""})` : ""}${u.off_site_due ? `, due back ${dueText(u.off_site_due)}` : ""}` };
+  if (u.status === "damaged") return { tone: "warn", text: `Damaged${u.damage_ref ? ` (damage box ${u.damage_ref})` : ""}` };
+  return { tone: "warn", text: `Recorded as ${u.status}` };
+}
+function warrantyFrom(iso) {
+  if (!iso) return null;
+  const d = new Date(iso), w = new Date(d.getFullYear() + 1, d.getMonth(), d.getDate());
+  if (w.getDate() !== d.getDate()) w.setDate(0);
+  return { text: w.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }), expired: w < new Date(new Date().toDateString()) };
+}
+
+/* ---------- Returns: a unit that has come back ----------
+   Back in stock (+1) with the reason, or on to the Damage box if it's faulty. Prints a
+   RETURNED label (or the damage box label). Putting a sent unit back needs a manager,
+   the same as Cancel order. */
+const RET_REASONS = [["faulty", "Faulty"], ["unwanted", "Unwanted / changed mind"], ["loan", "End of loan / hire"], ["swap", "Swapped for another unit"], ["other", "Other"]];
+let rt = { serial: "", unit: null, reason: "", dest: "stock", busy: false, msg: "" };
+function openReturns() {
+  rt = { serial: "", unit: null, reason: "", dest: "stock", busy: false, msg: "" }; serialTyped = "";
+  $("#hdrTitle").textContent = "Returns"; show("ret"); poke(); drawRet();
+}
+$("#goRet").onclick = openReturns;
+$("#rtBtn").onclick = () => { searchTarget = "ret"; serialTyped = ""; drawTyper(); $("#typer").classList.add("on"); };
+$("#rtCam").onclick = () => scanWithCamera((c) => retScan(c.trim()));
+async function retScan(raw) {
+  const code = String(raw || "").trim().replace(/[^\x20-\x7E]/g, "").toUpperCase().slice(0, 40);
+  if (code.length < 2) return;
+  rt.serial = code; rt.unit = null; rt.msg = "Checking Payaz Stock…"; drawRet(); poke();
+  if (!stockLinked()) { rt.msg = "Not signed in to Payaz Stock."; drawRet(); return; }
+  try { rt.unit = await withTimeout(S.lookupSerial(code)); rt.msg = ""; }
+  catch (e) { rt.msg = "Couldn't check Payaz Stock: " + friendlyError(e); }
+  if (rt.serial === code) drawRet();
+}
+function retProblem() {
+  const u = rt.unit;
+  if (!rt.serial) return "Scan the unit that has come back.";
+  if (rt.msg) return rt.msg;
+  if (!u) return `${rt.serial} isn't booked in Payaz Stock, so it can't be booked back. Use Stock to book it in.`;
+  if (u.status === "in_stock") return "This unit is already in stock: nothing to book back.";
+  if (u.status === "damaged") return `This unit is already in the Damage box${u.damage_ref ? ` (${u.damage_ref})` : ""}.`;
+  if (u.status === "off_site") return "This unit is recorded as off site (e.g. a loan). A manager brings it back with Stock → Off site.";
+  if (u.status !== "dispatched") return `This unit is recorded as ${u.status}. Ask a manager.`;
+  return "";
+}
+function drawRet() {
+  const u = rt.unit, problem = retProblem();
+  $("#rtText").innerHTML = rt.serial ? `<b>${esc(rt.serial)}</b>` : '<span class="ph">Scan or tap to type the serial number</span>';
+  $("#rtUnit").innerHTML = u ? `<div class="lk-card"><h3>${esc(u.item_name || "Unknown product")}</h3><div class="st ${unitState(u).tone}">${esc(unitState(u).text)}</div>${u.status === "dispatched" ? `<div class="ln">Sent on <b>${esc(u.order_number || "?")}</b> ${esc(shortDate(u.dispatched_at))}</div>` : ""}</div>` : "";
+  $("#rtReasons").innerHTML = RET_REASONS.map(([k, t]) => `<button class="chip ${rt.reason === k ? "on" : ""}" data-r="${k}">${t}</button>`).join("");
+  $("#rtDest").innerHTML = [["stock", "Back in stock (fine to use again)"], ["damage", "Damage box (faulty / broken)"]].map(([k, t]) => `<button class="chip ${rt.dest === k ? "on" : ""}" data-d="${k}">${t}</button>`).join("");
+  $("#rtReasons").querySelectorAll("[data-r]").forEach((b) => (b.onclick = () => { rt.reason = b.dataset.r; rt.dest = rt.reason === "faulty" ? "damage" : "stock"; drawRet(); }));
+  $("#rtDest").querySelectorAll("[data-d]").forEach((b) => (b.onclick = () => { rt.dest = b.dataset.d; drawRet(); }));
+  $("#rtNote").innerHTML = problem ? `<span style="color:#b3263a;font-weight:700">${esc(problem)}</span>`
+    : !rt.reason ? "Choose why it has come back."
+    : !S.isManager ? '<span style="color:#b3263a;font-weight:700">A manager needs to book returns in (the same as cancelling an order). Ask a manager to switch to their name.</span>'
+    : rt.dest === "damage" ? "It goes back on the books, then straight into the Damage box. The damage box label prints." : "It goes back into stock. A RETURNED label prints to stick on it.";
+  $("#rtGo").disabled = !!problem || !rt.reason || !S.isManager || rt.busy;
+  const reasonText = (RET_REASONS.find(([k]) => k === rt.reason) || [, ""])[1];
+  $("#rtPreview").replaceChildren(rt.serial && !problem && rt.reason && rt.dest === "stock" ? makeLabel("returned", { reason: reasonText, serial: rt.serial }).canvas : document.createElement("div"));
+}
+$("#rtGo").onclick = async () => {
+  if (rt.busy || retProblem() || !rt.reason || !S.isManager) return;
+  const u = rt.unit, serial = rt.serial, order = String(u.order_number || "").trim();
+  const reasonText = RET_REASONS.find(([k]) => k === rt.reason)[1];
+  if (!navigator.onLine) { overlay("No internet", "Booking a return needs the internet (it changes Payaz Stock).", true); return; }
+  rt.busy = true; drawRet();
+  overlay("Booking the return…", "", false, true);
+  try {
+    const r = await withTimeout(S.cancelDispatch(serial, order, `Returned from ${order || "a customer"}: ${reasonText}`));
+    if (r.kind !== "returned") throw new Error(r.kind === "not_on_order" ? `It's now recorded as ${serialStatusText(r.unit)}, so nothing was changed.` : "It isn't in Payaz Stock.");
+    let log = null, dmgErr = "";
+    if (rt.dest === "damage") {
+      if (!u.item_id) dmgErr = "Its product isn't known in Payaz Stock, so it was put back in stock: use Damage to log it.";
+      else {
+        try { log = await withTimeout(S.recordDamage(u.item_id, 1, "broken_component", `Returned from ${order || "a customer"}: ${reasonText}`, serial)); }
+        catch (e) { dmgErr = `It's back in stock, but couldn't go into the Damage box: ${friendlyError(e)}. Use Damage to log it.`; }
+      }
+    }
+    const printed = log ? await doPrint("damage", dmgLabelValues(log), 1) : await doPrint("returned", { reason: reasonText, serial }, 1);
+    const done = log ? `${u.item_name || serial} ${serial} booked back and put in the Damage box (${log.ref_code}).` : `${u.item_name || serial} ${serial} is back in stock${r.newQty !== null && r.newQty !== undefined ? ` (now ${r.newQty})` : ""}.`;
+    if (dmgErr || !printed) overlay("Return booked, but check this", [done, dmgErr, printed ? "" : "The label didn't print: try printing it again from Stock Label or Damage."].filter(Boolean).join("\n"), true);
+    else { overlay("Return booked ✓", done, false, true); setTimeout(() => { hideOverlay(); openReturns(); }, 2200); }
+  } catch (e) {
+    overlay("Couldn't book the return", isNetworkError(e) ? "No answer from Payaz Stock. Check the internet and try again." : friendlyError(e), true);
+  } finally { rt.busy = false; if ($("#ret").classList.contains("on") && rt.serial === serial) { rt.unit = await S.lookupSerial(serial).catch(() => rt.unit); drawRet(); } }
 };
 
 /* ---------- printer status ---------- */
@@ -1908,9 +2063,10 @@ $("#exportBtn").onclick = async () => {
 };
 // Search typing pop-up
 let searchTarget = "log", serialTyped = "";
-const typerValue = () => (String(searchTarget).startsWith("mo_") ? moTyped(searchTarget) : searchTarget === "tabletname" ? settings.tabletName || "" : searchTarget === "offtaken" ? off.takenBy || "" : searchTarget === "offplace" ? off.place : searchTarget === "offserial" ? serialTyped : searchTarget === "dmgnote" ? dmg.note : searchTarget === "dmgserial" ? serialTyped : searchTarget === "spot" ? String(spot.count) : searchTarget === "location" ? locTyped : searchTarget === "bookref" ? bookRef : searchTarget === "serial" ? serialTyped : searchTarget === "count" ? String(takeCount) : searchTarget === "stock" ? stockSearch : search);
+const typerValue = () => (searchTarget === "look" || searchTarget === "ret" ? serialTyped : String(searchTarget).startsWith("mo_") ? moTyped(searchTarget) : searchTarget === "tabletname" ? settings.tabletName || "" : searchTarget === "offtaken" ? off.takenBy || "" : searchTarget === "offplace" ? off.place : searchTarget === "offserial" ? serialTyped : searchTarget === "dmgnote" ? dmg.note : searchTarget === "dmgserial" ? serialTyped : searchTarget === "spot" ? String(spot.count) : searchTarget === "location" ? locTyped : searchTarget === "bookref" ? bookRef : searchTarget === "serial" ? serialTyped : searchTarget === "count" ? String(takeCount) : searchTarget === "stock" ? stockSearch : search);
 const typerSet = (v) => {
   if (String(searchTarget).startsWith("mo_")) return moSet(searchTarget, v);
+  if (searchTarget === "look" || searchTarget === "ret") { serialTyped = v.toUpperCase().slice(0, 40); return; }
   if (searchTarget === "offplace") { off.place = v.slice(0, 60); drawTake(); return; }
   if (searchTarget === "tabletname") { saveSettings({ tabletName: v.slice(0, 30) }); drawThisTablet(); return; }
   if (searchTarget === "offtaken") { off.takenBy = v.slice(0, 60); drawTake(); return; }
@@ -1931,6 +2087,8 @@ onKey($("#typerKbd"), (b) => {
   const k = b.dataset.k, c = b.dataset.c;
   if (k === "DONE") {
     $("#typer").classList.remove("on");
+    if (searchTarget === "look" && serialTyped.trim()) lookUp(serialTyped.trim());
+    if (searchTarget === "ret" && serialTyped.trim()) retScan(serialTyped.trim());
     if (searchTarget === "serial" && serialTyped.trim()) bookScan(serialTyped);
     if (searchTarget === "offserial" && serialTyped.trim()) offScan(serialTyped.trim());
     if (searchTarget === "dmgserial") { if (serialTyped.trim()) dmgScan(serialTyped.trim()); else if (dmg.item && !dmg.unit) { dmg.serialText = ""; drawTake(); } }
