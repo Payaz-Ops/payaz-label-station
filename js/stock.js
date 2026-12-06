@@ -741,7 +741,7 @@ export const stock = {
     batch.set(doc(db, "order_labels", e.id), {
       id: e.id, order: e.order || "", sumup: e.sumup || "", tablet: e.tablet || "", printed_at: e.ts,
       printed_by_id: this.user.uid, printed_by_name: e.imported ? (e.by || "Earlier label (from a tablet's own log)") : e.by || this.userName,
-      device: e.device || this.deviceName, ...(e.imported ? { imported: true } : {}), updated_at: now,
+      device: e.device || this.deviceName, ...(e.imported ? { imported: true } : {}), ...(e.kind ? { kind: e.kind } : {}), updated_at: now,
     });
     try { await batch.commit(); return "saved"; }
     catch (x) {

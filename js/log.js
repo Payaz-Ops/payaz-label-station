@@ -1,7 +1,8 @@
 // The log of Order Labels printed. Shared between tablets through Payaz Stock
 // (order_labels); this tablet keeps a copy so it works without internet.
 // Each entry: { id, ts: ISO time, order, sumup, tablet, by, device, cancelled,
-// cancelledBy, synced (saved in Payaz Stock), imported }.
+// cancelledBy, synced (saved in Payaz Stock), imported, kind }.
+// kind "custom": a Custom Label (order = the text typed on it, the scanned serial in sumup or tablet).
 // Also written as a CSV backup to Documents/PayazLabels/ in the Android app.
 import { formatDate } from "./labels.js";
 import { isNativeApp } from "./printer.js";
@@ -27,9 +28,9 @@ function saveLog(entries) {
   writeBackup(entries);
 }
 
-export function addLogEntry({ order = "", sumup = "", tablet = "" }, extra = {}, when = new Date()) {
+export function addLogEntry({ order = "", sumup = "", tablet = "", kind = "" }, extra = {}, when = new Date()) {
   const entries = loadLog();
-  const entry = { id: `lbl_${when.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`, ts: when.toISOString(), order, sumup, tablet, by: extra.by || "", device: extra.device || "", synced: false };
+  const entry = { id: `lbl_${when.getTime().toString(36)}${Math.random().toString(36).slice(2, 7)}`, ts: when.toISOString(), order, sumup, tablet, by: extra.by || "", device: extra.device || "", synced: false, ...(kind ? { kind } : {}) };
   entries.push(entry);
   saveLog(entries);
   return entry;
@@ -52,7 +53,7 @@ export function mergeRemoteLog(remote) {
   const byId = new Map(remote.map((l) => [l.id, {
     id: l.id, ts: l.printed_at, order: l.order || "", sumup: l.sumup || "", tablet: l.tablet || "",
     by: l.printed_by_name || "", device: l.device || "", cancelled: l.cancelled_at || "", cancelledBy: l.cancelled_by_name || "",
-    imported: !!l.imported, synced: true,
+    imported: !!l.imported, synced: true, ...(l.kind ? { kind: l.kind } : {}),
   }]));
   for (const e of local) if (!e.synced && !byId.has(e.id)) byId.set(e.id, e);
   const merged = [...byId.values()].sort((a, b) => (a.ts || "").localeCompare(b.ts || ""));
@@ -79,9 +80,10 @@ export const logRow = (e) => ({
   order: e.order, date: formatDate(new Date(e.ts)), sumup: e.sumup, tablet: e.tablet, by: e.by || "", device: e.device || "",
   warranty: formatDate(warrantyDate(e.ts)), expired: warrantyDate(e.ts) < new Date(new Date().toDateString()),
   cancelled: e.cancelled ? `${formatDate(new Date(e.cancelled))}${e.cancelledBy ? ` by ${e.cancelledBy}` : ""}` : "",
+  custom: e.kind === "custom",
 });
 
-const HEADERS = ["Payaz Order Number", "Date", "Card Reader", "Tablet", "Warranty Expires", "Cancelled", "Printed by", "Tablet used"];
+const HEADERS = ["Payaz Order Number (or Custom Label text)", "Date", "Card Reader", "Tablet", "Warranty Expires", "Cancelled", "Printed by", "Tablet used"];
 const cell = (v) => {
   v = String(v ?? "");
   // Quote everything; a leading tab stops spreadsheets turning serials like 0123 into numbers
@@ -93,7 +95,7 @@ export function toCsv(entries = loadLog()) {
   const lines = [HEADERS.map(cell).join(",")];
   for (const e of entries) {
     const r = logRow(e);
-    lines.push([r.order, r.date, r.sumup, r.tablet, r.cancelled ? "" : r.warranty, r.cancelled, r.by, r.device].map(cell).join(","));
+    lines.push([r.order, r.date, r.sumup, r.tablet, r.cancelled ? "" : r.custom ? "Custom label" : r.warranty, r.cancelled, r.by, r.device].map(cell).join(","));
   }
   return "﻿" + lines.join("\r\n") + "\r\n"; // BOM so Excel reads it as UTF-8
 }

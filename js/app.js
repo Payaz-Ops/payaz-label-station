@@ -290,9 +290,10 @@ async function checkSerial(k) { // k can change if the unit is moved to its prop
   }
   serialInfo[k] = { serial, tone: "info", text: "Checking Payaz Stock…" };
   render();
-  let info;
+  let info, lookedUp = null;
   try {
     const u = await S.lookupSerial(serial);
+    lookedUp = u;
     // In the wrong box for its product? Move it (or say so if that box is taken)
     if (mode !== "custom" && u && u.item_id && vals[k] === serial) {
       const right = boxForUnit(u);
@@ -316,7 +317,7 @@ async function checkSerial(k) { // k can change if the unit is moved to its prop
   } catch (e) {
     info = { tone: "warn", text: "Couldn't check Payaz Stock: " + friendlyError(e) };
   }
-  if (vals[k] === serial) { serialInfo[k] = { serial, ...info }; render(); }
+  if (vals[k] === serial) { serialInfo[k] = { serial, ...info, box: lookedUp && lookedUp.item_id ? boxForUnit(lookedUp) : "" }; render(); }
 }
 
 /** After an Order Label prints: mark each scanned unit as sent on the order.
@@ -621,7 +622,7 @@ async function doPrint(kind, values, n, log = false) {
 // Order labels already printed for an order number (from the Log on this tablet), newest first
 function priorPrints(order) {
   const o = String(order || "").trim().toUpperCase();
-  return o ? loadLog().filter((e) => !e.cancelled && String(e.order || "").trim().toUpperCase() === o).sort((a, b) => b.ts.localeCompare(a.ts)) : [];
+  return o ? loadLog().filter((e) => !e.cancelled && e.kind !== "custom" && String(e.order || "").trim().toUpperCase() === o).sort((a, b) => b.ts.localeCompare(a.ts)) : [];
 }
 function whenText(ts) {
   const d = new Date(ts), t = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -655,6 +656,12 @@ async function printNow() {
     : mode === "custom" ? { text: vals.text.trim(), serial: vals.serial }
     : { order: vals.order, sumup: vals.sumup, tablet: vals.tablet };
   if (!(await doPrint(printKind(), values, copies, MODES[mode].logged))) return;
+  if (mode === "custom") {
+    // In the shared Log: the text as the "order", the serial in the card reader or tablet column
+    const box = values.serial ? (serialInfo.serial && serialInfo.serial.box) || (/^\d{10,20}$/.test(values.serial) ? "sumup" : "tablet") : "";
+    addLogEntry({ order: values.text, sumup: box === "sumup" ? values.serial : "", tablet: box === "tablet" ? values.serial : "", kind: "custom" }, { by: S.userName, device: S.deviceName });
+    syncLabels();
+  }
   if (mode === "custom" && values.serial) {
     overlay("Printed ✓", "Taking it off stock in Payaz Stock…", false, true);
     const r = await recordCustom(values);
@@ -1827,18 +1834,25 @@ function drawLog() {
   $("#logCount").textContent = q ? `${rows.length} of ${all.length} labels` : `${all.length} label${all.length === 1 ? "" : "s"} printed`;
   $("#logBody").innerHTML = rows.map((e) => {
     const r = logRow(e);
-    return `<tr class="row${r.cancelled ? " cancelled" : ""}" data-id="${esc(e.id)}"><td>${esc(r.order || "-")}</td><td>${r.date}${r.by || r.device ? `<small class="logby">${esc([r.by, r.device].filter(Boolean).join(" \u00b7 "))}${e.synced ? "" : " \u00b7 not uploaded yet"}</small>` : ""}</td><td>${esc(r.sumup || "-")}</td>` +
-      `<td>${esc(r.tablet || "-")}</td>` + (r.cancelled ? `<td class="exp">Cancelled ${esc(r.cancelled)}</td></tr>` : `<td class="${r.expired ? "exp" : ""}">${r.warranty}${r.expired ? " (expired)" : ""}</td></tr>`);
+    return `<tr class="row${r.cancelled ? " cancelled" : ""}" data-id="${esc(e.id)}"><td>${esc(r.order || "-")}${r.custom ? '<small class="logby">Custom label</small>' : ""}</td><td>${r.date}${r.by || r.device ? `<small class="logby">${esc([r.by, r.device].filter(Boolean).join(" \u00b7 "))}${e.synced ? "" : " \u00b7 not uploaded yet"}</small>` : ""}</td><td>${esc(r.sumup || "-")}</td>` +
+      `<td>${esc(r.tablet || "-")}</td>` + (r.cancelled ? `<td class="exp">Cancelled ${esc(r.cancelled)}</td></tr>` : r.custom ? `<td>Custom label</td></tr>` : `<td class="${r.expired ? "exp" : ""}">${r.warranty}${r.expired ? " (expired)" : ""}</td></tr>`);
   }).join("");
   $("#logEmpty").textContent = rows.length ? "" : all.length ? "Nothing matches that search." : "No labels printed yet. Order labels appear here when you print them.";
   $("#logBody").querySelectorAll("tr").forEach((tr) => (tr.onclick = () => {
     const e = all.find((x) => x.id === tr.dataset.id), r = logRow(e);
+    const what = r.custom ? "Custom label" : "Order";
     // Deleting takes it off every tablet's Log, so managers only (e.g. a test print)
     const del = S.isManager ? { label: "Delete this entry", run: () => overlay(`Delete order ${r.order || ""} from the Log?`, "It goes from the Log on every tablet. To undo an order and put its units back in stock, use Cancel order instead.", false, false,
       { label: "Delete", run: async () => {
         try { if (e.synced) await S.deleteLabel(e.id); deleteLogEntry(e.id); drawLog(); } catch (x) { overlay("Couldn't delete it", friendlyError(x), true); }
       } }) } : null;
     const info = `Printed ${r.date}${r.by ? ` by ${r.by}` : ""}${r.device ? ` (${r.device})` : ""} \u00b7 Reader ${r.sumup || "-"} \u00b7 Tablet ${r.tablet || "-"}`;
+    if (r.custom) {
+      const sn = r.sumup || r.tablet;
+      overlay(`Custom label: ${r.order || "(no text)"}${r.cancelled ? " (cancelled)" : ""}`, `Printed ${r.date}${r.by ? ` by ${r.by}` : ""}${r.device ? ` (${r.device})` : ""} \u00b7 Serial ${sn || "-"}${r.cancelled ? `\nCancelled ${r.cancelled}.` : sn ? "\n\nIts product was taken off stock when this label was printed." : ""}`, false, false,
+        S.isManager && !r.cancelled && sn ? { label: "Put back in stock", run: () => confirmCancelOrder(e), second: del } : del);
+      return;
+    }
     if (r.cancelled) { overlay(`Order ${r.order || "(none)"} (cancelled)`, `${info}\nCancelled ${r.cancelled}.`, false, false, del); return; }
     if (!S.isManager) { overlay(`Order ${r.order || "(none)"}`, `${info} \u00b7 Warranty until ${r.warranty}\n\nTo cancel this order and put its units back in stock, ask a manager.`, false, false, del); return; }
     overlay(`Order ${r.order || "(none)"}`, `${info} \u00b7 Warranty until ${r.warranty}`, false, false,
@@ -1850,15 +1864,21 @@ function drawLog() {
 // entry "Order … cancelled"), and the Log entry is marked cancelled.
 function confirmCancelOrder(e) {
   const units = [["Card reader", e.sumup], ["Tablet", e.tablet]].filter(([, sn]) => sn);
+  if (e.kind === "custom") {
+    overlay(`Put ${units.map(([, sn]) => sn).join(" and ")} back in stock?`, `It was taken off stock with the Custom Label "${e.order}". It goes back into stock and the Log keeps this entry, marked cancelled.`, false, false,
+      { label: "Yes, put back", closeLabel: "Keep as it is", run: () => cancelOrder(e) });
+    return;
+  }
   overlay(`Cancel order ${e.order}?`, units.length
     ? `${units.map(([n, sn]) => `${n} ${sn}`).join(" and ")} will go back into stock, ready for another order. The Log keeps this entry, marked cancelled.`
     : "The Log keeps this entry, marked cancelled. (No units were scanned on it.)", false, false,
     { label: "Yes, cancel order", closeLabel: "Keep order", run: () => cancelOrder(e) });
 }
 async function cancelOrder(e) {
+  const nm = e.kind === "custom" ? `Custom label "${e.order}"` : `Order ${e.order}`;
   const units = [["Card reader", e.sumup], ["Tablet", e.tablet]].filter(([, sn]) => sn);
   if (!navigator.onLine) { overlay("No internet", "Cancelling an order needs the internet (it puts the units back in Payaz Stock and updates the Log on every tablet).", true); return; }
-  overlay(`Cancelling order ${e.order}…`, "", false, true);
+  overlay(`Cancelling ${nm}…`, "", false, true);
   const done = [], problems = [];
   let failed = false; // something went wrong (e.g. lost connection): leave the Log entry as it is
   for (const [name, sn] of units) {
@@ -1878,7 +1898,7 @@ async function cancelOrder(e) {
     cancelLogEntry(e.id, S.userName);
   }
   drawLog();
-  overlay(problems.length ? `Order ${e.order}: check this` : `Order ${e.order} cancelled \u2713`, [...done, ...problems].join("\n") || "Marked cancelled in the Log.", problems.length > 0);
+  overlay(problems.length ? `${nm}: check this` : `${nm} cancelled \u2713`, [...done, ...problems].join("\n") || "Marked cancelled in the Log.", problems.length > 0);
 }
 $("#clearSearch").onclick = () => setSearch("");
 $("#exportBtn").onclick = async () => {
