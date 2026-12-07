@@ -832,8 +832,7 @@ function warrantyFrom(iso) {
 
 /* ---------- Returns: a unit that has come back ----------
    Back in stock (+1) with the reason, or on to the Damage box if it's faulty. Prints a
-   RETURNED label (or the damage box label). Putting a sent unit back needs a manager,
-   the same as Cancel order. */
+   RETURNED label (or the damage box label). Any staff member can book a return. */
 const RET_REASONS = [["faulty", "Faulty"], ["unwanted", "Unwanted / changed mind"], ["loan", "End of loan / hire"], ["swap", "Swapped for another unit"], ["other", "Other"]];
 let rt = { serial: "", unit: null, reason: "", dest: "stock", busy: false, msg: "" };
 function openReturns() {
@@ -873,14 +872,13 @@ function drawRet() {
   $("#rtDest").querySelectorAll("[data-d]").forEach((b) => (b.onclick = () => { rt.dest = b.dataset.d; drawRet(); }));
   $("#rtNote").innerHTML = problem ? `<span style="color:#b3263a;font-weight:700">${esc(problem)}</span>`
     : !rt.reason ? "Choose why it has come back."
-    : !S.isManager ? '<span style="color:#b3263a;font-weight:700">A manager needs to book returns in (the same as cancelling an order). Ask a manager to switch to their name.</span>'
     : rt.dest === "damage" ? "It goes back on the books, then straight into the Damage box. The damage box label prints." : "It goes back into stock. A RETURNED label prints to stick on it.";
-  $("#rtGo").disabled = !!problem || !rt.reason || !S.isManager || rt.busy;
+  $("#rtGo").disabled = !!problem || !rt.reason || rt.busy;
   const reasonText = (RET_REASONS.find(([k]) => k === rt.reason) || [, ""])[1];
   $("#rtPreview").replaceChildren(rt.serial && !problem && rt.reason && rt.dest === "stock" ? makeLabel("returned", { reason: reasonText, serial: rt.serial }).canvas : document.createElement("div"));
 }
 $("#rtGo").onclick = async () => {
-  if (rt.busy || retProblem() || !rt.reason || !S.isManager) return;
+  if (rt.busy || retProblem() || !rt.reason) return;
   const u = rt.unit, serial = rt.serial, order = String(u.order_number || "").trim();
   const reasonText = RET_REASONS.find(([k]) => k === rt.reason)[1];
   if (!navigator.onLine) { overlay("No internet", "Booking a return needs the internet (it changes Payaz Stock).", true); return; }
