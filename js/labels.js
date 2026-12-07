@@ -413,7 +413,9 @@ function layoutChecklist(ctx, values, W, H) {
   let li = 0;
   parts.forEach((t) => {
     const ry = top + row * li + (row - pb) / 2;
-    drawBox(ctx, x0, ry, pb, false);
+    // A part to tick has a box; a part with choices has a dash (its choices are ticked instead)
+    if (typeof t === "string") drawBox(ctx, x0, ry, pb, false);
+    else ctx.fillRect(x0 + Math.round(pb * 0.2), ry + Math.round(pb * 0.45), Math.round(pb * 0.6), Math.max(3, Math.round(pb * 0.12)));
     const label = typeof t === "string" ? t : `${t.name}:`;
     const s1 = fitText(ctx, label, ps, w - pb - 14);
     ctx.font = fontCss(s1); ctx.fillText(label, x0 + pb + 14, ry + pb * 0.82);

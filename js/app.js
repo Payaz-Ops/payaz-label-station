@@ -711,7 +711,7 @@ const CHECKLISTS = [
   { title: "GivingStation", colours: [], parts: [
     { name: "Tablet", choices: ["LTE", "WiFi"] },
     { name: "Card Reader", choices: ["Solo Lite", "Solo"] },
-    { name: "Software", choices: ["GAL", "PZ"] },
+    { name: "Software", choices: ["GAL", "PZ", "FK"] },
     "FK", "Plug", "Lead",
   ] },
 ];
