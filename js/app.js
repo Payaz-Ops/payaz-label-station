@@ -707,9 +707,16 @@ $("#cPlus").onclick = () => { copies = Math.min(20, copies + 1); render(); };
    Stuck on a product's box: tick each part as it goes in. Add more products to CHECKLISTS. */
 const CHECKLISTS = [
   { title: "Payaz GO", colours: ["White", "Black"], parts: ["Handle", "Legs", "Back Plate", "Card Insert", "Top Tray", "Card Cover", "Front Cover"] },
+  // A part with choices is { name, choices }: the label shows a box for each, the one chosen on screen ticked
+  { title: "GivingStation", colours: [], parts: [
+    { name: "Tablet", choices: ["LTE", "WiFi"] },
+    { name: "Card Reader", choices: ["Solo Lite", "Solo"] },
+    { name: "Software", choices: ["GAL", "PZ"] },
+    "FK", "Plug", "Lead",
+  ] },
 ];
-const ck = { i: 0, colour: "", copies: 1 };
-const ckValues = () => ({ ...CHECKLISTS[ck.i], colour: ck.colour });
+const ck = { i: 0, colour: "", picks: {}, copies: 1 };
+const ckValues = () => ({ ...CHECKLISTS[ck.i], colour: ck.colour, picks: ck.picks });
 const ckLabel = () => renderLabel("checklist", ckValues(), { widthMm: 50, heightMm: 80, rotate: settings.rotate });
 function openChecklist() {
   ck.copies = 1;
@@ -718,9 +725,15 @@ function openChecklist() {
 function drawChecklist() {
   const list = CHECKLISTS[ck.i];
   $("#ckProducts").innerHTML = CHECKLISTS.map((c, i) => `<button class="chip ${i === ck.i ? "on" : ""}" data-ck="${i}">${esc(c.title)}</button>`).join("");
-  $("#ckColours").innerHTML = [...list.colours, ""].map((c) => `<button class="chip ${ck.colour === c ? "on" : ""}" data-cc="${esc(c)}">${c ? esc(c) : "Leave blank (tick by hand)"}</button>`).join("");
-  $("#ckProducts").querySelectorAll("[data-ck]").forEach((b) => (b.onclick = () => { ck.i = +b.dataset.ck; if (!CHECKLISTS[ck.i].colours.includes(ck.colour)) ck.colour = ""; drawChecklist(); }));
+  const head = (t) => `<div class="o-small" style="font-weight:800;width:100%">${esc(t)}</div>`;
+  const blank = "Leave blank (tick by hand)";
+  $("#ckColours").innerHTML =
+    (list.colours.length ? head("COLOUR") + [...list.colours, ""].map((c) => `<button class="chip ${ck.colour === c ? "on" : ""}" data-cc="${esc(c)}">${c ? esc(c) : blank}</button>`).join("") : "") +
+    list.parts.filter((p) => typeof p !== "string").map((p) => head(p.name.toUpperCase()) +
+      [...p.choices, ""].map((c) => `<button class="chip ${(ck.picks[p.name] || "") === c ? "on" : ""}" data-pp="${esc(p.name)}" data-pc="${esc(c)}">${c ? esc(c) : blank}</button>`).join("")).join("");
+  $("#ckProducts").querySelectorAll("[data-ck]").forEach((b) => (b.onclick = () => { ck.i = +b.dataset.ck; if (!CHECKLISTS[ck.i].colours.includes(ck.colour)) ck.colour = ""; ck.picks = {}; drawChecklist(); }));
   $("#ckColours").querySelectorAll("[data-cc]").forEach((b) => (b.onclick = () => { ck.colour = b.dataset.cc; drawChecklist(); }));
+  $("#ckColours").querySelectorAll("[data-pp]").forEach((b) => (b.onclick = () => { ck.picks = { ...ck.picks, [b.dataset.pp]: b.dataset.pc }; drawChecklist(); }));
   const m = printer.media;
   $("#ckNote").textContent = m && m.widthMm && m.lengthMm && !(m.widthMm === 50 && m.lengthMm === 80)
     ? `⚠ The printer has ${m.widthMm} × ${m.lengthMm} mm labels in. Put the 50 × 80 mm labels in first.`

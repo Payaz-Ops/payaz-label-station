@@ -379,6 +379,7 @@ function layoutChecklist(ctx, values, W, H) {
   const title = (values.title || "Product").trim().toUpperCase();
   const parts = (values.parts || []).filter(Boolean);
   const colours = values.colours || [];
+  const picks = values.picks || {};
   ctx.fillStyle = "#000"; ctx.strokeStyle = "#000"; ctx.textBaseline = "alphabetic"; ctx.lineJoin = "round"; ctx.lineCap = "round";
   const m = Math.round(W * 0.03), r = Math.round(W * 0.04);
   ctx.lineWidth = 3;
@@ -405,13 +406,35 @@ function layoutChecklist(ctx, values, W, H) {
   // Parts, spread over the space left above the footer
   const fs = Math.round(W * 0.036), footY = H - m - Math.round(H * 0.035);
   const top = y + Math.round(H * 0.025), avail = footY - fs - Math.round(H * 0.02) - top;
-  const n = Math.max(1, parts.length), row = Math.min(Math.round(H * 0.095), avail / n);
+  // A part with choices takes two lines: its name, then a box for each choice underneath
+  const lines = parts.reduce((a, t) => a + (typeof t === "string" ? 1 : 2), 0);
+  const n = Math.max(1, lines), row = Math.min(Math.round(H * 0.095), avail / n);
   const ps = Math.max(10, Math.min(Math.round(W * 0.08), Math.round(row * 0.62))), pb = Math.round(ps * 0.95);
-  parts.forEach((t, i) => {
-    const ry = top + row * i + (row - pb) / 2;
+  let li = 0;
+  parts.forEach((t) => {
+    const ry = top + row * li + (row - pb) / 2;
     drawBox(ctx, x0, ry, pb, false);
-    const s = fitText(ctx, t, ps, w - pb - 14);
-    ctx.font = fontCss(s); ctx.fillText(t, x0 + pb + 14, ry + pb * 0.82);
+    const label = typeof t === "string" ? t : `${t.name}:`;
+    const s1 = fitText(ctx, label, ps, w - pb - 14);
+    ctx.font = fontCss(s1); ctx.fillText(label, x0 + pb + 14, ry + pb * 0.82);
+    li++;
+    if (typeof t === "string") return;
+    const ch = t.choices || [], ix = x0 + pb + 14, room = x1 - ix;
+    let cs = Math.round(ps * 0.9), cb, widths, gap;
+    for (; cs > 9; cs--) {
+      ctx.font = fontCss(cs); cb = Math.round(cs * 0.85); gap = Math.round(cs * 0.7);
+      widths = ch.map((c) => cb + Math.round(cs * 0.3) + ctx.measureText(c).width);
+      if (widths.reduce((a2, b2) => a2 + b2, 0) + gap * Math.max(0, ch.length - 1) <= room) break;
+    }
+    ctx.font = fontCss(cs);
+    const base = top + row * li + (row - pb) / 2 + pb * 0.82;
+    let cx2 = ix;
+    ch.forEach((c, j) => {
+      drawBox(ctx, cx2, base - cb + Math.round(cs * 0.05), cb, picks[t.name] === c);
+      ctx.fillText(c, cx2 + cb + Math.round(cs * 0.3), base);
+      cx2 += widths[j] + gap;
+    });
+    li++;
   });
   // Footer
   const fts = fitText(ctx, "Tick each part as you place it in the box.", fs, w);
