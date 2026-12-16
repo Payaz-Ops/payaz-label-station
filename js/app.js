@@ -2328,7 +2328,7 @@ function unitsTag(o) {
   const more = o.stage === "to_make" ? ` \u00b7 ${tagged} of ${up.total} tagged` : o.stage === "to_label" ? ` \u00b7 ${labelled} of ${up.total} labelled` : "";
   return `<span class="o-units">${up.total} units${more}</span> `;
 }
-const sourceTag = (o) => o.source === "invoice" ? `<b style="color:#0E7C86">Invoice${o.priority === "urgent" ? " \u00b7 URGENT" : o.priority === "high" ? " \u00b7 High" : ""}${o.paid ? "" : " \u00b7 Unpaid"} \u00b7</b> ` : o.source === "manual" ? `<b style="color:#0E7C86">Manual \u00b7</b> ` : "";
+const sourceTag = (o) => o.source === "invoice" ? `<b style="color:#0E7C86">Invoice${o.priority === "urgent" ? " \u00b7 URGENT" : o.priority === "high" ? " \u00b7 High" : ""}${o.paid ? "" : " \u00b7 Unpaid"} \u00b7</b> ` : o.source === "manual" ? `<b style="color:#0E7C86">Manual \u00b7</b> ` : o.source === "repair" ? `<b style="color:#7a3fb0">${o.repair_kind === "replacement" ? "Replacement" : o.repair_kind === "exchange" ? "Exchange" : "Repair"} \u00b7</b> ` : "";
 const optionText = (o) => (o.lines || []).map((l) => `<b>${l.qty > 1 ? `${l.qty} × ` : ""}${esc(l.name)}</b>${l.options.length ? " · " + l.options.map((x) => esc(/^(yes|no)\b/i.test(x.value) ? `${x.key}: ${x.value}` : x.value)).join(" · ") : ""}`).join(" + ");
 
 async function refreshOrderCounts() {
