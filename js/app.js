@@ -102,22 +102,25 @@ function home() {
   refreshOrderCounts();
 }
 /* ---------- alerts on the home screen: stock to bring back on site, and overdue units ---------- */
-let alerts = { bring: [], overdue: [] }, alertsBusy = false;
+let alerts = { bring: [], overdue: [], lost: [], lostDays: 3 }, alertsBusy = false;
+const lostCount = () => alerts.lost.reduce((n, o) => n + o.missing.reduce((a, m) => a + m.qty, 0), 0);
 async function refreshAlerts() {
   if (!S.person || alertsBusy) return drawAlerts();
   alertsBusy = true;
   try {
     if (!S.items.length) await S.refresh();
-    const units = await S.offSiteUnits().catch(() => []);
-    alerts = { bring: bringBackItems(S.items), overdue: units.filter((u) => isOverdue(u)) };
+    const [units, lost] = await Promise.all([S.offSiteUnits().catch(() => []), S.unaccounted().catch(() => null)]);
+    alerts = { ...alerts, bring: bringBackItems(S.items), overdue: units.filter((u) => isOverdue(u)) };
+    if (lost) { alerts.lost = lost.orders || []; alerts.lostDays = lost.days || 3; }
   } catch (e) {} finally { alertsBusy = false; drawAlerts(); }
 }
 function drawAlerts() {
-  const b = $("#alertBtn"), n = alerts.bring.length, o = alerts.overdue.length;
-  b.style.display = S.person && $("#home").classList.contains("on") && (n || o) ? "" : "none";
-  b.textContent = [n ? `\u26a0 Bring back ${n}` : "", o ? `${o} overdue` : ""].filter(Boolean).join(" \u00b7 ");
+  const b = $("#alertBtn"), n = alerts.bring.length, o = alerts.overdue.length, l = lostCount();
+  b.style.display = S.person && $("#home").classList.contains("on") && (n || o || l) ? "" : "none";
+  b.textContent = [l ? `\u26a0 ${l} not accounted for` : "", n ? `\u26a0 Bring back ${n}` : "", o ? `${o} overdue` : ""].filter(Boolean).join(" \u00b7 ");
 }
-$("#alertBtn").onclick = () => {
+$("#alertBtn").onclick = () => (alerts.lost.length ? openLost() : stockAlerts());
+function stockAlerts() {
   const lines = [
     ...(alerts.bring.length ? ["BRING BACK ON SITE (low on site):", ...alerts.bring.map((i) => `${i.name}: ${onSite(i)} on site (reorder at ${i.reorder_threshold ?? 0}), ${offSite(i)} off site`), ""] : []),
     ...(alerts.overdue.length ? ["OVERDUE BACK ON SITE:", ...alerts.overdue.map((u) => `${u.serial_number} ${u.item_name}: ${OFF_SITE_REASONS[u.off_site_reason] || "off site"}, ${u.off_site_taken_by || "?"}, due ${dueText(u.off_site_due)}`)] : []),
@@ -125,6 +128,86 @@ $("#alertBtn").onclick = () => {
   overlay("Stock off site needs attention", lines.join("\n"), false, false,
     S.isManager ? { label: "Open Off site", run: () => { pickForTake = false; takeItem = null; takeMode = "offsite"; off = { ...offFresh(), dir: "on" }; openStock("take"); } } : null);
 };
+
+/* ---------- not accounted for: card readers / tablets picked for an order, but not scanned out
+   on an Order Label within a few working days (Payaz Stock still counts them as in stock).
+   Managers clear each one: scan the serial that went with the order (it comes off stock on
+   that order), or record it as back on the shelf. Everything is saved under their name. */
+const ls = { msg: null, scanFor: null, busy: false };
+const lostStage = (o) => o.stage === "done" ? "label printed" : o.stage === "to_label" ? "made, label not printed" : o.stage === "to_make" ? "waiting to be made" : o.stage;
+function openLost() {
+  ls.scanFor = null;
+  ls.msg = S.isManager ? ["info", "Tap a part to clear it.", "Scan the serial that went with the order, or record it as back on the shelf."]
+    : ["info", "Only a manager can clear these.", "If you know where one went, tell a manager."];
+  $("#hdrTitle").textContent = "Not accounted for"; show("lost"); poke();
+  drawLost(); refreshLost();
+}
+async function refreshLost() {
+  try { const r = await S.unaccounted(); alerts.lost = r.orders || []; alerts.lostDays = r.days || 3; }
+  catch (e) { ls.msg = ["bad", "Couldn't check Payaz Stock.", friendlyError(e)]; }
+  drawLost();
+}
+function drawLost() {
+  if (!$("#lost").classList.contains("on")) return;
+  $("#lsIntro").textContent = `Card readers and tablets picked more than ${alerts.lostDays} working days ago but not scanned out on an Order Label. Payaz Stock still counts them as in stock.`;
+  $("#lsMsg").innerHTML = ls.msg ? `<div class="o-msg ${ls.msg[0]}">${esc(ls.msg[1])}${ls.msg[2] ? `<small>${esc(ls.msg[2])}</small>` : ""}</div>` : "";
+  const rows = alerts.lost.flatMap((o, i) => o.missing.map((m, j) => ({ o, m, i, j })));
+  $("#lsList").innerHTML = rows.length ? rows.map(({ o, m, i, j }) => {
+    const on = ls.scanFor && ls.scanFor.o.id === o.id && ls.scanFor.m.item_id === m.item_id;
+    return `<button class="o-part ${on ? "next" : ""}" data-lo="${i}" data-lm="${j}"><div class="ic">${partIcon(itemOf(m.item_id))}</div><div style="min-width:0">` +
+      `<div class="why">#${esc(o.number)} ${esc(o.customer || "")} · ${esc(lostStage(o))}</div><div class="nm">${esc(m.name)}</div>` +
+      `<div class="how">Picked ${esc(shortDate(o.picked_at))} by ${esc(o.picked_by || "?")}${o.made_by ? ` · made by ${esc(o.made_by)}` : ""}${o.labelled_by ? ` · label by ${esc(o.labelled_by)}` : ""}</div></div>` +
+      `<div class="o-qty">${m.qty}<small>missing</small></div></button>`;
+  }).join("") : `<div class="o-empty">Everything picked has been accounted for ✓</div>`;
+  $("#lsList").querySelectorAll("[data-lo]").forEach((b) => (b.onclick = () => lostTap(alerts.lost[+b.dataset.lo], alerts.lost[+b.dataset.lo].missing[+b.dataset.lm])));
+  $("#lsOther").style.display = alerts.bring.length || alerts.overdue.length ? "" : "none";
+}
+function lostMsg(kind, text, sub) { ls.msg = [kind, text, sub || ""]; drawLost(); }
+function lostTap(o, m) {
+  if (!o || !m) return;
+  poke();
+  if (!S.isManager) return overlay("Only a manager can clear this", `${m.name} for order #${o.number}. If you know where it went, tell a manager.`, true);
+  overlay(`${m.qty > 1 ? `${m.qty} × ` : ""}${m.name} for #${o.number}`,
+    "Did it go with the order? Scan its serial number: it's recorded as sent on this order and comes off stock.\n\nIf it's physically back on the shelf and didn't go, choose Back on the shelf.", false, false, {
+      label: "Scan the serial that went", closeLabel: "Cancel",
+      run: () => { ls.scanFor = { o, m }; lostMsg("info", `Scan the ${m.name} serial number that went with #${o.number}.`, "Use the barcode scanner on the serial number label."); },
+      second: { label: "Back on the shelf", run: () => lostShelf(o, m) },
+      third: hasCamera ? { label: "\u{1F4F7} Scan with camera", run: () => { ls.scanFor = { o, m }; drawLost(); scanWithCamera((c) => lostScan(String(c || "").trim())); } } : null,
+    });
+}
+function lostShelf(o, m) {
+  overlay(`Put one ${m.name} back on the shelf?`, `Only if it's physically on the shelf and didn't go with order #${o.number}. It stays in stock, and your name is recorded.`, false, false, {
+    label: "Yes, it's on the shelf", closeLabel: "Cancel", run: async () => {
+      overlay("Saving…", "", false, true);
+      try { await S.accountShelf(o.id, m.item_id, 1); hideOverlay(); lostMsg("ok", `✓ One ${m.name} for #${o.number} recorded as back on the shelf.`); refreshLost(); }
+      catch (e) { overlay("Couldn't save that", friendlyError(e), true); }
+    },
+  });
+}
+async function lostScan(code) {
+  const f = ls.scanFor;
+  if (!code || ls.busy) return;
+  poke();
+  if (!f) return lostMsg("bad", "Tap a part on the list first.", "Then scan the serial number that went with that order.");
+  const { o, m } = f;
+  ls.busy = true;
+  try {
+    let unit = null;
+    try { unit = await S.lookupSerial(code); } catch (e) { return lostMsg("bad", "Couldn't check that serial number.", friendlyError(e)); }
+    if (!unit) return lostMsg("bad", `${code} isn't in Payaz Stock.`, "Scan again, or check it was booked in.");
+    if (unit.item_id !== m.item_id) return lostMsg("bad", `✗ That's a ${unit.item_name}, not a ${m.name}.`, "Scan the one that went with this order.");
+    if (unit.status === "dispatched") return lostMsg("bad", unit.order_number === o.number ? `${unit.serial_number} is already recorded on #${o.number}.` : `${unit.serial_number} was sent on order ${unit.order_number}.`, "Scan a different one.");
+    if (unit.status !== "in_stock") return lostMsg("bad", `${unit.serial_number} is recorded as ${String(unit.status).replace("_", " ")}.`, "Check it, and scan the one that went with this order.");
+    const r = await S.dispatchSerial(code, o.number);
+    if (r.kind !== "dispatched" && r.kind !== "same_order") return lostMsg("bad", "Payaz Stock didn't take it off stock.", `It says: ${String(r.kind).replace(/_/g, " ")}.`);
+    ls.scanFor = null;
+    lostMsg("ok", `✓ ${unit.serial_number} recorded as sent on #${o.number}.`, "It's off stock now.");
+    refreshLost();
+  } catch (e) { lostMsg("bad", "Couldn't record it.", friendlyError(e)); }
+  finally { ls.busy = false; }
+}
+$("#lsRefresh").onclick = () => { poke(); refreshLost(); };
+$("#lsOther").onclick = () => stockAlerts();
 // Order labels: one box filled -> that label on its own; two or three -> one combined label.
 function printKind() {
   if (mode === "stock") return "stock";
@@ -517,6 +600,11 @@ document.addEventListener("keydown", (e) => {
     keyInput(e, { onScan: (c) => stockScan(c.trim()), onType: (c) => setStockSearch(stockSearch + c), onDelete: () => setStockSearch(stockSearch.slice(0, -1)) });
     return;
   }
+  if ($("#lost").classList.contains("on")) {
+    if ($("#overlay").classList.contains("on")) return;
+    keyInput(e, { onScan: (c) => lostScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) lostScan(c.trim()); }, onDelete: () => {} });
+    return;
+  }
   if ($("#batch").classList.contains("on")) {
     if ($("#overlay").classList.contains("on")) return;
     keyInput(e, { onScan: (c) => batchScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) batchScan(c.trim()); }, onDelete: () => {} });
@@ -668,11 +756,25 @@ $("#printBtn").onclick = async () => {
     if (live) {
       const where = live.stage === "to_make" ? "To make" : live.on_hold ? "On hold" : "To pick";
       return overlay(`Order ${live.number} is on the Orders list (${where})`, `${live.customer || ""}\nPrinting its label marks it done and takes it off the list, so it isn't made twice.${live.stage === "to_pick" || !live.parts_used ? "\nIts parts (other than the reader and tablet) won't come off stock: use Production for those, as before." : ""}`,
-        false, false, { label: "Print and mark done", closeLabel: "Cancel", run: () => printChecks() });
+        false, false, { label: "Print and mark done", closeLabel: "Cancel", run: () => gapCheck() });
     }
   }
-  printChecks();
+  gapCheck();
 };
+/** Order Label with no reader or tablet scanned, for an order that had one picked and not yet
+ *  scanned out: warn (it stays in stock and is flagged later), but let them print. */
+async function gapCheck() {
+  if (mode !== "order" || !vals.order.trim() || vals.sumup || vals.tablet || !S.person) return printChecks();
+  let gap = null;
+  overlay("Checking\u2026", "", false, true);
+  try { gap = await Promise.race([S.orderSerialGap(vals.order), new Promise((r) => setTimeout(() => r(null), 4000))]); } catch (e) {}
+  hideOverlay();
+  if (!gap) return printChecks();
+  const list = gap.missing.map((m) => `${m.qty} \u00d7 ${m.name}`).join(" and ");
+  overlay(`Order ${vals.order.trim()}: ${list} not scanned`,
+    `Picked for this order, but not scanned on a label yet. Scan it in the ${gap.missing.some((m) => /tablet|lenovo|tab\b/i.test(m.name)) ? "card reader or tablet" : "card reader"} box so it comes off stock.\n\nPrint without it? If it isn't scanned on a label within ${alerts.lostDays || 3} working days, it's flagged for a manager.`,
+    true, false, { label: "Print without it", closeLabel: "Scan it first", run: () => printChecks() });
+}
 function printChecks() {
   // The next unit of an order printed just now on this screen: no warning needed
   const prior = mode === "order" && !ouDone() ? priorPrints(vals.order) : [];

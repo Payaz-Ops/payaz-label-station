@@ -708,6 +708,31 @@ export const stock = {
   unitOrder(orderId, action, n, total, reader = "", tablet = "") { return this.ordersApi("unit", { orderId, action, n, total, reader, tablet, device: this.deviceName }); },
   /** An Order Label was printed: marks the website order with that number as done (if it was made). */
   labelledOrder(number, sumup, tablet) { return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }); },
+  /** Orders whose picked card readers / tablets weren't scanned out on an Order Label in time.
+   *  Returns { orders: [{ id, number, customer, stage, picked_at, picked_by, missing: [{ item_id, name, qty }] }], days }. */
+  unaccounted() { return this.ordersApi("unaccounted", {}); },
+  /** Managers: one picked unit didn't go with the order and is back on the shelf. */
+  accountShelf(orderId, itemId, qty = 1, note = "") { return this.ordersApi("account-shelf", { orderId, itemId, qty, note, device: this.deviceName }); },
+  /** Card readers / tablets picked for the order with this number but not yet scanned out on
+   *  any of its Order Labels: { order, missing: [{ item_id, name, qty }] }, or null. */
+  async orderSerialGap(number) {
+    init();
+    const n = String(number || "").trim().toUpperCase();
+    if (!n) return null;
+    const snap = await getDocs(query(collection(db, "web_orders"), where("number", "==", n)));
+    const o = snap.docs.map((d) => d.data()).filter((x) => Array.isArray(x.picked) && x.picked.length)
+      .sort((a, b) => String((b.picked_by || {}).at || "").localeCompare(String((a.picked_by || {}).at || "")))[0];
+    if (!o) return null;
+    const itemOf = (id) => this.items.find((i) => i.id === id);
+    const want = new Map();
+    for (const x of o.picked) { const it = itemOf(x.item_id); if (it && it.tracking_type === "serial") want.set(it.id, (want.get(it.id) || 0) + (Number(x.qty) || 0)); }
+    for (const x of o.accounted_shelf || []) if (want.has(x.item_id)) want.set(x.item_id, want.get(x.item_id) - (Number(x.qty) || 0));
+    if (![...want.values()].some((q) => q > 0)) return null;
+    const sent = await getDocs(query(collection(db, "serial_units"), where("order_number", "==", n)));
+    sent.docs.map((d) => d.data()).forEach((u) => { if (u.status === "dispatched" && want.has(u.item_id)) want.set(u.item_id, want.get(u.item_id) - 1); });
+    const missing = [...want].filter(([, q]) => q > 0).map(([id, q]) => ({ item_id: id, name: (itemOf(id) || {}).name || "part", qty: q }));
+    return missing.length ? { order: o, missing } : null;
+  },
   /** An order on the Orders list (not yet made) with this order number, or null. */
   async liveOrderByNumber(number) {
     init();
