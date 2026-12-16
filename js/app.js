@@ -133,8 +133,28 @@ function printKind() {
   return filled.length > 1 ? "all" : filled[0] || active;
 }
 const canPrint = () => mode === "stock" ? !!(vals.name || vals.code) : mode === "custom" ? !!(vals.text.trim() || vals.serial) : ["order", "sumup", "tablet"].some((f) => vals[f]);
+/* Orders with several units on one order number (e.g. 3 card readers): one Order Label per unit.
+   After each print the order number stays and the reader / tablet boxes clear for the next unit. */
+const ou = { qty: 1, done: 0, order: "" };
+const ouKey = (o) => String(o || "").trim().toUpperCase();
+const ouDone = () => (ou.order && ou.order === ouKey(vals.order) ? ou.done : 0);
+function nextUnit(values) {
+  hideOverlay(); $("#ovBtn").onclick = hideOverlay;
+  if (mode !== "order" || !$("#edit").classList.contains("on")) return;
+  vals.sumup = ""; vals.tablet = ""; serialInfo.sumup = null; serialInfo.tablet = null;
+  setActive(values.tablet && !values.sumup ? "tablet" : "sumup");
+}
+/** Last unit printed: go home, unless they tap to do another unit for the same order. */
+function offerAnother(values, sub) {
+  const back = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; if ($("#edit").classList.contains("on")) home(); };
+  const t = setTimeout(back, 4000);
+  overlay("Printed ✓", sub, false, false, { label: `+ Another unit for ${ouKey(values.order)}`, closeLabel: "Done",
+    run: () => { clearTimeout(t); ou.qty = ou.done + 1; nextUnit(values); } });
+  $("#ovBtn").onclick = () => { clearTimeout(t); back(); };
+}
 function openMode(m) {
   mode = m; copies = 1; typing = false;
+  if (m === "order") { ou.qty = 1; ou.done = 0; ou.order = ""; }
   if (m === "custom") { vals.text = ""; vals.serial = ""; serialInfo.serial = null; }
   if (m === "order") syncLabels().then(() => { if (mode === "order" && $("#edit").classList.contains("on")) render(); }); // "already printed" covers every tablet
   $("#fields").innerHTML = fields().map((f) =>
@@ -173,7 +193,10 @@ function render() {
     if (f.k === "sumup" && val.length > 3)
       v.innerHTML = `<span style="font-weight:500">${esc(val.slice(0, -3))}</span>${esc(val.slice(-3))}`;
     const st = b.querySelector(".sstat");
-    if (st && f.k === "order") {
+    if (st && f.k === "order" && ouDone()) {
+      st.textContent = `✓ ${ouDone()} of ${Math.max(ou.qty, ouDone())} printed${ouDone() < ou.qty ? ": scan the next unit" : ""}`;
+      st.className = "sstat ok";
+    } else if (st && f.k === "order") {
       const p = priorPrints(val)[0];
       st.textContent = p ? `\u26a0 Already printed ${whenText(p.ts)}${p.sumup || p.tablet ? ` (${[p.sumup && `reader ${p.sumup}`, p.tablet && `tablet ${p.tablet}`].filter(Boolean).join(", ")})` : ""}` : "";
       st.className = "sstat" + (p ? " warn" : "");
@@ -189,7 +212,9 @@ function render() {
   const kbdOn = type === "text" || (type === "scan" && typing);
   $("#kbd").style.display = kbdOn ? "flex" : "none";
   if (kbdOn) buildKbd($("#kbd"), { scanKey: type === "scan" });
-  $("#copies").textContent = copies;
+  // Order Label: the counter is Parts in order (one label each); other labels: Copies
+  $("#copies").textContent = mode === "order" ? ou.qty : copies;
+  $("#cLbl").innerHTML = mode === "order" ? "PARTS IN<br>ORDER" : "COPIES";
   $("#printBtn").disabled = !canPrint();
   $("#hdrTitle").textContent = mode === "stock" ? "Stock Label" : mode === "custom" ? "Custom Label" : printKind() === "all" ? "Order Label (combined)" : "Order Label";
   clearTimeout(prevTimer);
@@ -637,7 +662,7 @@ function whenText(ts) {
 }
 $("#printBtn").onclick = async () => {
   // Printing by hand for an order that's still on the Orders list: say it will be cleared
-  if (mode === "order" && vals.order.trim() && S.person) {
+  if (mode === "order" && vals.order.trim() && S.person && !ouDone()) {
     let live = null;
     try { live = await Promise.race([S.liveOrderByNumber(vals.order), new Promise((r) => setTimeout(() => r(null), 4000))]); } catch (e) {}
     if (live) {
@@ -649,12 +674,13 @@ $("#printBtn").onclick = async () => {
   printChecks();
 };
 function printChecks() {
-  const prior = mode === "order" ? priorPrints(vals.order) : [];
+  // The next unit of an order printed just now on this screen: no warning needed
+  const prior = mode === "order" && !ouDone() ? priorPrints(vals.order) : [];
   if (!prior.length) return printNow();
   const p = prior[0];
   overlay(`Order ${vals.order.trim()} has already been printed`,
-    `Printed ${whenText(p.ts)}${prior.length > 1 ? ` (${prior.length} times in all)` : ""}.\nCard reader: ${p.sumup || "none"} \u00b7 Tablet: ${p.tablet || "none"}\n\nOnly print again if the label needs replacing.`,
-    true, false, { label: "Print again", run: () => printNow() });
+    `Printed ${whenText(p.ts)}${prior.length > 1 ? ` (${prior.length} times in all)` : ""}.\nCard reader: ${p.sumup || "none"} \u00b7 Tablet: ${p.tablet || "none"}\n\nMaking the rest of this order? Tap OK to carry on.\nOtherwise only print again if the label needs replacing.`,
+    true, false, { label: "OK, print", run: () => printNow() });
 }
 async function printNow() {
   const values = mode === "stock"
@@ -680,18 +706,30 @@ async function printNow() {
     setTimeout(() => { hideOverlay(); home(); }, 2500);
     return;
   }
-  if (mode === "order") markWebOrderLabelled(values);
-  if (mode === "order" && (values.sumup || values.tablet) && values.order) {
+  if (mode !== "order") return setTimeout(() => { hideOverlay(); home(); }, 1200);
+  markWebOrderLabelled(values);
+  // Count this unit for the order; more to do = stay here with the order number kept
+  const ord = ouKey(values.order);
+  if (ord) { if (ou.order !== ord) { ou.order = ord; ou.done = 0; } ou.done++; }
+  const more = !!ord && ou.done < ou.qty;
+  let sub = "Added to the log";
+  if ((values.sumup || values.tablet) && ord) {
     overlay("Printed ✓", "Recording in Payaz Stock…", false, true);
     const r = await recordDispatch(values);
     if (r.queued.length) r.problems.push(`No internet: ${r.queued.join(" and ")} will be recorded in Payaz Stock automatically as soon as it's back. No need to print again.`);
     if (r.problems.length) {
-      overlay("Printed, but check this", [...r.problems, ...r.done].join("\n"), true);
-      $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; home(); };
+      overlay(more ? `Unit ${ou.done} of ${ou.qty} printed, but check this` : "Printed, but check this", [...r.problems, ...r.done].join("\n"), true);
+      if (more) $("#ovBtn").textContent = "OK, next unit";
+      $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; if (more) nextUnit(values); else home(); };
       return;
     }
-    overlay("Printed ✓", r.done.join("\n") || "Added to the log", false, true);
+    sub = r.done.join("\n") || sub;
   }
+  if (more) {
+    overlay(`Unit ${ou.done} of ${ou.qty} printed ✓`, `${sub}\nNow scan the next unit for ${ord}.`, false, true);
+    return setTimeout(() => nextUnit(values), 1500);
+  }
+  if (ord) return offerAnother(values, sub);
   setTimeout(() => { hideOverlay(); home(); }, 1200);
 }
 /** After an Order Label is printed: a website order with that number that was made is now done. */
@@ -700,8 +738,9 @@ function markWebOrderLabelled(values) {
   S.labelledOrder(String(values.order).trim(), values.sumup || "", values.tablet || "").then(() => { oData.loaded && loadOrders(false); }).catch(() => {});
 }
 $("#clearBtn").onclick = () => { vals[active] = ""; if (active in serialInfo) serialInfo[active] = null; render(); };
-$("#cMinus").onclick = () => { copies = Math.max(1, copies - 1); render(); };
-$("#cPlus").onclick = () => { copies = Math.min(20, copies + 1); render(); };
+// On Order Label this counter is Parts in order (one label each); elsewhere it's Copies
+$("#cMinus").onclick = () => { if (mode === "order") ou.qty = Math.max(1, ou.qty - 1); else copies = Math.max(1, copies - 1); render(); };
+$("#cPlus").onclick = () => { if (mode === "order") ou.qty = Math.min(50, ou.qty + 1); else copies = Math.min(20, copies + 1); render(); };
 
 /* ---------- parts checklist labels (50 x 80 mm) ----------
    Stuck on a product's box: tick each part as it goes in. Add more products to CHECKLISTS. */
@@ -2653,7 +2692,7 @@ function drawPick() {
     const it = row.item, d = rowDone(row), full = d >= row.qty, serial = it && it.tracking_type === "serial";
     const have = it ? onSite(it) : 0;
     const how = !it ? `<span class="short">This item has been deleted from Payaz Stock. Tell a manager.</span>`
-      : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "scan the serial number" : "scan the barcode, or tap ✓"}${!full && have < row.qty ? ` · <span class="short">only ${have} on site</span>` : ""}`;
+      : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "tap ✓ (serial is scanned at Make)" : "scan the barcode, or tap ✓"}${!full && have < row.qty ? ` · <span class="short">only ${have} on site</span>` : ""}`;
     return `<button class="o-part ${full ? "got" : i === next ? "next" : ""}" data-row="${i}"><div class="ic">${partIcon(it)}</div><div style="min-width:0">` +
       `<div class="why">${esc(row.why)}</div><div class="nm">${esc(it ? it.name : "Deleted item")}</div><div class="how">${how}</div></div>` +
       `<div class="o-qty">${Math.min(d, row.qty)} / ${row.qty}<small>${full ? "picked ✓" : "to pick"}</small></div></button>`;
@@ -2676,10 +2715,8 @@ function tapRow(i) {
       if (idx >= 0) { pk.picked.splice(idx, 1); pk.seen = []; setPickMsg("info", `Taken off: one ${row.item.name}.`, "Put it back on the shelf."); queuePickSave(); }
     } });
   }
-  if (row.item.tracking_type === "serial") {
-    return overlay(`Scan the ${row.item.name}'s serial number`, "Use the barcode scanner on the serial number label (not the box barcode).", false, false,
-      hasCamera ? { label: "\u{1F4F7} Use camera", closeLabel: "OK", run: () => scanWithCamera((c) => pickScan(String(c || "").trim())) } : null);
-  }
+  // Serial-tracked parts (card readers, tablets) are ticked here too: their serial numbers
+  // are scanned later, at Make / Order Label, not while picking.
   addPicked(row, "");
 }
 function addPicked(row, serial) {
@@ -2693,8 +2730,7 @@ function addPicked(row, serial) {
 async function pickScan(code) {
   if (!pk.order || !code) return;
   poke();
-  let item = S.findByCode(code), serial = "";
-  if (item && item.tracking_type === "serial") return setPickMsg("bad", `That's the ${item.name} box barcode.`, "Scan the serial number on the item itself.");
+  let item = S.findByCode(code), serial = ""; // a serial item's box barcode counts as picking one
   if (!item) {
     let unit = null;
     try { unit = await S.lookupSerial(code); } catch (e) { return setPickMsg("bad", "Couldn't check that serial number.", friendlyError(e)); }
@@ -2830,7 +2866,7 @@ function openBatch() {
   const saved = btRestore(), eligible = batchEligible().map((o) => o.id);
   if (!eligible.length) return overlay("Nothing for a pick list", "Every waiting order is already being picked, or still needs its parts set on the website (Website orders > Parts lists).");
   if (saved) bt = { ...saved, ids: saved.ids.filter((id) => eligible.includes(id)), msg: ["info", "Carrying on with your pick list.", "Scan the next part."] };
-  else bt = { ids: eligible, counts: {}, seen: [], started: new Date().toISOString(), msg: ["info", "Pick every part on the list, in shelf order.", "Scan each one, or tap parts that have no barcode."] };
+  else bt = { ids: eligible, counts: {}, seen: [], started: new Date().toISOString(), msg: ["info", "Pick every part on the list, in shelf order.", "Scan each one, or tap it to tick it off. No serial numbers needed until Make."] };
   $("#hdrTitle").textContent = "Pick list"; show("batch"); poke();
   btSave(); drawBatch();
 }
@@ -2860,7 +2896,7 @@ function drawBatch() {
     const cls = got > need ? "extra" : got >= need ? "got" : id === next ? "next" : "";
     const have = it ? onSite(it) : 0;
     const how = !it ? `<span class="short">Deleted from Payaz Stock. Tell a manager.</span>`
-      : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "scan the serial number" : "scan the barcode, or tap ✓"}` +
+      : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "tap ✓ (serial is scanned at Make)" : "scan the barcode, or tap ✓"}` +
         (got > need ? ` · <span class="short">${got - need} too many: put back</span>` : need > got && have < need ? ` · <span class="short">only ${have} on site</span>` : "");
     return `<button class="o-part ${cls}" data-bi="${esc(id)}"><div class="ic">${partIcon(it)}</div><div style="min-width:0">` +
       `<div class="why">For ${st.forOrders[id] || 0} order${st.forOrders[id] === 1 ? "" : "s"}</div><div class="nm">${esc(it ? it.name : "Deleted item")}</div><div class="how">${how}</div></div>` +
@@ -2892,17 +2928,13 @@ function batchTap(id) {
       btSave(); btMsg("info", `Taken off: one ${it.name}.`, "Put it back on the shelf.");
     } });
   }
-  if (it.tracking_type === "serial") {
-    return overlay(`Scan each ${it.name}'s serial number`, "Use the barcode scanner on the serial number label (not the box barcode).", false, false,
-      hasCamera ? { label: "\u{1F4F7} Use camera", closeLabel: "OK", run: () => scanWithCamera((c) => batchScan(String(c || "").trim())) } : null);
-  }
+  // Serial-tracked parts are ticked too: serial numbers are scanned at Make, not while picking.
   btCount(id, "");
 }
 async function batchScan(code) {
   if (!code || !$("#batch").classList.contains("on")) return;
   poke();
-  let item = S.findByCode(code), serial = "";
-  if (item && item.tracking_type === "serial") return btMsg("bad", `That's the ${item.name} box barcode.`, "Scan the serial number on the item itself.");
+  let item = S.findByCode(code), serial = ""; // a serial item's box barcode counts as picking one
   if (!item) {
     let unit = null;
     try { unit = await S.lookupSerial(code); } catch (e) { return btMsg("bad", "Couldn't check that serial number.", friendlyError(e)); }
