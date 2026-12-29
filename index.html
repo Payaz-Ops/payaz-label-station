@@ -345,6 +345,19 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 .stepper b { min-width: 76px; text-align: center; font-size: 22px; }
 .status { font-weight: 700; font-size: 17px; }
 .status.ok { color: #2f8a3a; } .status.bad { color: #b3263a; }
+.tc-open { display: flex; align-items: center; gap: 16px; }
+.tc-head { display: flex; align-items: center; gap: 14px; }
+.tc-sum { flex: 1; font-size: 24px; font-weight: 900; color: var(--navy); }
+.tc-sum.ok { color: #2f8a3a; } .tc-sum.bad { color: #b3263a; }
+.tc-row { background: #fff; border-radius: var(--r); border: 2px solid var(--line); padding: 12px 16px; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 4px 14px; align-items: start; }
+.tc-row .dot { width: 26px; height: 26px; border-radius: 50%; margin-top: 2px; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 900; font-size: 16px; }
+.tc-row.ok .dot { background: #2f8a3a; } .tc-row.bad .dot { background: #b3263a; } .tc-row.warn .dot { background: #d97706; } .tc-row.wait .dot { background: #94a3b8; }
+.tc-row.bad { border-color: #f3b4bd; } .tc-row.warn { border-color: #f6d39a; }
+.tc-row h4 { margin: 0; font-size: 20px; font-weight: 900; color: #0F172A; }
+.tc-row .what { font-size: 17px; font-weight: 700; color: #334155; }
+.tc-row.ok .what { color: #2f8a3a; } .tc-row.bad .what { color: #b3263a; } .tc-row.warn .what { color: #b45309; }
+.tc-row ol { margin: 6px 0 0; padding-left: 22px; font-size: 16px; color: #334155; } .tc-row li + li { margin-top: 3px; }
+.tc-row .btns { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
 .hint { color: var(--muted); font-size: 15px; margin-top: 10px; }
 
 #overlay { position: fixed; inset: 0; background: rgba(31,26,92,.55); display: none; align-items: center; justify-content: center; z-index: 9; }
@@ -862,7 +875,13 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
   </div>
 </section>
 
+<section id="tcheck" class="screen" style="flex-direction:column;gap:12px">
+  <div class="tc-head"><div id="tcSum" class="tc-sum"></div><button class="chip primary" id="tcAgain">&#8635; Check again</button></div>
+  <div id="tcRows" style="flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px"></div>
+</section>
+
 <section id="settings" class="screen">
+  <div class="card tc-open"><button class="chip primary" id="goTcheck">&#9989; Tablet check</button><span class="hint" style="margin:0">Tests the printer, scanner, internet and Payaz Stock, and says how to fix anything that isn't working.</span></div>
   <div class="card">
     <h3>Printer</h3>
     <div class="status" id="pStatus"></div>

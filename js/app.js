@@ -620,6 +620,11 @@ document.addEventListener("keydown", (e) => {
     keyInput(e, { onScan: (c) => pickScan(c.trim()), onType: (c) => { if (c.trim().length >= 4) pickScan(c.trim()); }, onDelete: () => {} });
     return;
   }
+  if ($("#tcheck").classList.contains("on")) {
+    if ($("#overlay").classList.contains("on")) return;
+    keyInput(e, { onScan: (c) => tcScan(c.trim()), onType: (c) => { if (c.trim().length >= 3) tcScan(c.trim()); }, onDelete: () => {} });
+    return;
+  }
   if ($("#look").classList.contains("on") || $("#ret").classList.contains("on")) {
     if ($("#overlay").classList.contains("on")) return;
     const go = $("#look").classList.contains("on") ? lookUp : retScan;
@@ -1045,6 +1050,118 @@ $("#rtGo").onclick = async () => {
   } finally { rt.busy = false; if ($("#ret").classList.contains("on") && rt.serial === serial) { rt.unit = await S.lookupSerial(serial).catch(() => rt.unit); drawRet(); } }
 };
 
+/* ---------- Tablet check (Settings) ----------
+   Printer, scanner, internet, Payaz Stock, things waiting to send and the app version,
+   each green / amber / red with the fix written next to it. */
+const tc = { scan: "", scanVia: "", net: null, netMs: 0, stock: null, busy: false };
+function openCheck() {
+  tc.scan = ""; tc.scanVia = "";
+  $("#hdrTitle").textContent = "Tablet check"; show("tcheck"); poke();
+  runChecks();
+}
+$("#goTcheck").onclick = openCheck;
+$("#tcAgain").onclick = () => runChecks();
+function tcScan(code) {
+  code = String(code || "").replace(/[^\x20-\x7E]/g, "").trim();
+  if (!code) return;
+  tc.scan = code.slice(0, 40); tc.scanVia = "scanner"; poke(); drawCheck();
+}
+async function runChecks() {
+  if (tc.busy) return;
+  tc.busy = true; tc.net = null; tc.stock = null; drawCheck();
+  // Internet: can this tablet reach the Payaz Stock server?
+  const t0 = Date.now();
+  try {
+    if (!navigator.onLine) throw new Error("offline");
+    const base = S.serverUrl || "https://payaz-stock.web.app";
+    const r = await Promise.race([fetch(`${base}/api/health`, { cache: "no-store" }), new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8000))]);
+    tc.net = r.ok ? "ok" : "bad"; tc.netMs = Date.now() - t0;
+  } catch (e) { tc.net = "bad"; }
+  drawCheck();
+  // Payaz Stock: can the person signed in read the stock records?
+  if (!S.connected) tc.stock = { s: "notconnected" };
+  else if (tc.net === "bad") tc.stock = { s: "nonet" };
+  else if (!S.person) tc.stock = { s: "nobody" };
+  else if (!stockLinked()) tc.stock = { s: "nostaff" };
+  else {
+    try { await withTimeout(S.lookupSerial("TABLETCHECK"), 10000); tc.stock = { s: "ok" }; }
+    catch (e) { tc.stock = { s: "error", text: friendlyError(e) }; }
+  }
+  tc.busy = false; drawCheck();
+}
+function drawCheck() {
+  if (!$("#tcheck").classList.contains("on")) return;
+  const rows = [];
+  const row = (tone, title, what, steps = [], btns = []) => rows.push({ tone, title, what, steps, btns });
+  // 1. Printer
+  if (printer.connected) {
+    const m = printer.media;
+    row("ok", "Label printer", `\u2713 Connected to ${printer.name || "the printer"}${m && m.widthMm && m.lengthMm ? ` \u00b7 ${m.widthMm} \u00d7 ${m.lengthMm} mm labels in` : ""}`, [],
+      [{ id: "tcTest", label: "Print a test label", run: async () => { if (await doPrint("all", { order: "12345PZ", sumup: "TEST123", tablet: "TEST456" }, 1)) setTimeout(hideOverlay, 1200); } }]);
+  } else {
+    row("bad", "Label printer", "\u2717 Not connected", [
+      "Switch the printer on (hold its power button until the light comes on). Charge it if the light is red or it won't switch on.",
+      "Tap Connect printer here and choose the printer: its name starts with T0.",
+      "If it isn't in the list: open Android Settings \u2192 Bluetooth. If the printer is listed there, tap \u2699 next to it and Forget it (the app connects to it by itself), then try again.",
+      "Still nothing? Switch the printer off and on, then tap Show all Bluetooth devices.",
+    ], [{ id: "tcConnect", label: "Connect printer", run: () => chooseFrom(false) }, { id: "tcAll", label: "Show all Bluetooth devices", run: () => chooseFrom(true) }]);
+  }
+  // 2. Scanner
+  if (tc.scan) row("ok", "Barcode scanner", `\u2713 Working: read ${tc.scan}${tc.scanVia === "camera" ? " (with the camera)" : ""}`);
+  else row("warn", "Barcode scanner", "Scan any barcode now to test it", [
+    "Nothing happens when you scan? Open Android Settings \u2192 Bluetooth: the scanner should say Connected.",
+    "One scanner works with one tablet at a time: switch Bluetooth off on the other tablet, or use that tablet's own scanner.",
+    "Not connected: tap \u2699 next to the scanner \u2192 Forget, put the scanner in pairing mode (see its manual), then Pair new device and choose it.",
+    "Charge the scanner: a low battery makes it drop out, especially when the printer is connected too.",
+    "Until it's fixed, use \ud83d\udcf7 Camera on any scan screen.",
+  ], [{ id: "tcCam", label: "\ud83d\udcf7 Test the camera", run: () => scanWithCamera((c) => { tc.scan = String(c || "").trim().slice(0, 40); tc.scanVia = "camera"; drawCheck(); }) }]);
+  // 3. Internet
+  if (tc.net === null) row("wait", "Internet", "Checking\u2026");
+  else if (tc.net === "ok") row(tc.netMs > 4000 ? "warn" : "ok", "Internet", tc.netMs > 4000 ? `Connected, but slow (${(tc.netMs / 1000).toFixed(1)} s to answer)` : "\u2713 Connected to Payaz Stock's server",
+    tc.netMs > 4000 ? ["Move nearer the Wi-Fi router, or switch Wi-Fi off and on in the tablet's quick settings."] : []);
+  else row("bad", "Internet", "\u2717 Can't reach Payaz Stock", [
+    "Swipe down from the top of the screen and check Wi-Fi is on and connected to the workshop Wi-Fi.",
+    "Switch Wi-Fi off and on again, then tap Check again.",
+    "Labels still print without internet: what you do is saved on the tablet and sent when it's back.",
+  ]);
+  // 4. Payaz Stock
+  const st = tc.stock;
+  if (!st) row("wait", "Payaz Stock", "Checking\u2026");
+  else if (st.s === "ok") row("ok", "Payaz Stock", `\u2713 Connected and signed in as ${S.person ? S.person.name : "you"}${S.items && S.items.length ? ` \u00b7 ${S.items.length} stock items loaded` : ""}`);
+  else if (st.s === "notconnected") row("bad", "Payaz Stock", "\u2717 This tablet isn't connected to Payaz Stock yet", [
+    "Tap your name at the top (Switch), then Add me.",
+    "Sign in once with a Payaz Stock email and password and choose a PIN. That connects the tablet for everyone.",
+  ]);
+  else if (st.s === "nonet") row("warn", "Payaz Stock", "Can't check without internet", ["Fix the internet first (above), then tap Check again."]);
+  else if (st.s === "nobody") row("warn", "Payaz Stock", "Nobody is signed in", ["Tap Switch at the top, tap your name and enter your PIN."]);
+  else if (st.s === "nostaff") row("bad", "Payaz Stock", "\u2717 Signed in, but not allowed to use Payaz Stock", [
+    "This person's account may be switched off. A manager can check it on the Payaz Stock website (Staff).",
+    "Then sign out (Switch) and sign in again.",
+  ]);
+  else row("bad", "Payaz Stock", `\u2717 Couldn't read Payaz Stock: ${st.text || "no answer"}`, [
+    tc.net === "bad" ? "Fix the internet first (above)." : "Tap Check again in a minute.",
+    "Still failing? Tap Switch, sign out, and sign in again with your PIN. If it asks for a password, sign in with your Payaz Stock email and password.",
+  ]);
+  // 5. Waiting to send
+  const q = queueLoad().length;
+  if (q) row("warn", "Waiting to send", `${q} record${q === 1 ? "" : "s"} waiting to go to Payaz Stock`, ["They send by themselves when the internet is back. Tap Send now to try straight away."],
+    [{ id: "tcSend", label: "Send now", run: async () => { await queueSend(); drawCheck(); } }]);
+  else row("ok", "Waiting to send", "\u2713 Nothing waiting: everything is in Payaz Stock");
+  // 6. App version
+  if (!APP_VERSION) row("ok", "App version", "Test copy (no version number)");
+  else if (updateReady()) row("warn", "App version", `Version 1.0.${APP_VERSION}: update 1.0.${update.latest} is ready`, ["Tap Update now, then Open and Install. Settings, sign-ins and PINs are kept."],
+    [{ id: "tcUpd", label: "Update now", run: startUpdate }]);
+  else row("ok", "App version", `\u2713 Version 1.0.${APP_VERSION}${update.checked ? ", the latest" : ""}`);
+
+  const bad = rows.filter((r) => r.tone === "bad").length, warn = rows.filter((r) => r.tone === "warn" && r.title !== "Barcode scanner").length;
+  const sum = $("#tcSum");
+  sum.textContent = tc.busy ? "Checking\u2026" : bad ? `${bad} thing${bad === 1 ? "" : "s"} to fix` : warn ? "Working, with something to check" : tc.scan ? "All good \u2713" : "All good: scan a barcode to test the scanner";
+  sum.className = "tc-sum" + (tc.busy ? "" : bad ? " bad" : !warn ? " ok" : "");
+  const sign = { ok: "\u2713", bad: "!", warn: "!", wait: "\u2026" };
+  $("#tcRows").innerHTML = rows.map((r, i) => `<div class="tc-row ${r.tone}"><div class="dot">${sign[r.tone]}</div><div><h4>${esc(r.title)}</h4><div class="what">${esc(r.what)}</div>${r.steps.length ? `<ol>${r.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}</div><div class="btns">${r.btns.map((b) => `<button class="chip${/Connect|Update|Send/.test(b.label) ? " primary" : ""}" data-tc="${b.id}">${esc(b.label)}</button>`).join("")}</div></div>`).join("");
+  rows.forEach((r) => r.btns.forEach((b) => { const el = $(`[data-tc="${b.id}"]`); if (el) el.onclick = b.run; }));
+}
+
 /* ---------- printer status ---------- */
 function drawPrinter() {
   const ok = printer.connected;
@@ -1055,6 +1172,7 @@ function drawPrinter() {
   st.className = "status " + (ok ? "ok" : "bad");
   $("#connectBtn").textContent = ok ? "Choose a different printer" : "Connect printer";
   $("#disconnectBtn").style.display = ok ? "" : "none";
+  if ($("#tcheck").classList.contains("on")) drawCheck();
 }
 printer.onchange = drawPrinter;
 $("#pill").onclick = async () => {
@@ -2265,6 +2383,7 @@ $("#backBtn").onclick = async () => {
   if ($("#units").classList.contains("on")) return leaveUnits();
   if ($("#make").classList.contains("on")) return pauseMake();
   if ($("#morder").classList.contains("on")) return openOrders();
+  if ($("#tcheck").classList.contains("on")) return openSettings();
   home();
 };
 $("#setBtn").onclick = openSettings;

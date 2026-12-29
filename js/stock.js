@@ -153,6 +153,7 @@ export const stock = {
 
   /** Is this tablet connected for shared sign-in (by a manager)? */
   get connected() { return !!loadDevice(); },
+  get serverUrl() { return SERVER; },
 
   /** Get the names of everyone with a PIN from Payaz Stock. */
   async refreshPeople() {
