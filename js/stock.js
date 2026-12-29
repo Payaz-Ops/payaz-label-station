@@ -155,6 +155,22 @@ export const stock = {
   get connected() { return !!loadDevice(); },
   get serverUrl() { return SERVER; },
 
+  /** Note something for the managers' Tablet usage page (tablet_events): a warning carried on
+   *  past, a record that waited for the internet, or a Tablet check. Never throws. */
+  logEvent(type, extra = {}) {
+    try {
+      init();
+      if (!this.user) return;
+      const id = "tev_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const e = { id, type, user_id: this.user.uid, user_name: this.userName || "", device: this.deviceName || "", at: new Date().toISOString(), ...extra };
+      if (e.detail !== undefined) e.detail = String(e.detail).slice(0, 300);
+      Object.keys(e).forEach((k) => (e[k] === undefined || e[k] === "") && delete e[k]);
+      const b = writeBatch(db);
+      b.set(doc(db, "tablet_events", id), e);
+      b.commit().catch(() => {});
+    } catch (x) {}
+  },
+
   /** Get the names of everyone with a PIN from Payaz Stock. */
   async refreshPeople() {
     const dev = loadDevice();

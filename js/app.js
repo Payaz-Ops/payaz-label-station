@@ -490,7 +490,10 @@ async function recordCustom(values) {
 const QUEUE_KEY = "payaz-dispatch-queue";
 const queueLoad = () => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY)) || []; } catch (e) { return []; } };
 const queueSave = (q) => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (e) {} drawQueue(); };
+/** Tablet usage page (managers): see stock.js logEvent. */
+const logEv = (type, detail, extra = {}) => { try { if (S.logEvent) S.logEvent(type, { detail, app_version: APP_VERSION || undefined, ...extra }); } catch (e) {} };
 function queueAdd(x) {
+  logEv("queued_offline", `${x.name || "Unit"} ${x.serial} · ${x.custom ? "custom label" : "order"} ${x.order}`);
   const q = queueLoad().filter((y) => !(y.serial === x.serial && y.order === x.order));
   q.push({ ...x, at: new Date().toISOString() }); queueSave(q);
 }
@@ -778,7 +781,7 @@ async function gapCheck() {
   const list = gap.missing.map((m) => `${m.qty} \u00d7 ${m.name}`).join(" and ");
   overlay(`Order ${vals.order.trim()}: ${list} not scanned`,
     `Picked for this order, but not scanned on a label yet. Scan it in the ${gap.missing.some((m) => /tablet|lenovo|tab\b/i.test(m.name)) ? "card reader or tablet" : "card reader"} box so it comes off stock.\n\nPrint without it? If it isn't scanned on a label within ${alerts.lostDays || 3} working days, it's flagged for a manager.`,
-    true, false, { label: "Print without it", closeLabel: "Scan it first", run: () => printChecks() });
+    true, false, { label: "Print without it", closeLabel: "Scan it first", run: () => { logEv("print_without_scan", `Order ${vals.order.trim()}: ${list}`); printChecks(); } });
 }
 function printChecks() {
   // The next unit of an order printed just now on this screen: no warning needed
@@ -787,7 +790,7 @@ function printChecks() {
   const p = prior[0];
   overlay(`Order ${vals.order.trim()} has already been printed`,
     `Printed ${whenText(p.ts)}${prior.length > 1 ? ` (${prior.length} times in all)` : ""}.\nCard reader: ${p.sumup || "none"} \u00b7 Tablet: ${p.tablet || "none"}\n\nMaking the rest of this order? Tap OK to carry on.\nOtherwise only print again if the label needs replacing.`,
-    true, false, { label: "OK, print", run: () => printNow() });
+    true, false, { label: "OK, print", run: () => { logEv("print_again", `Order ${vals.order.trim()} (first printed ${whenText(p.ts)})`); printNow(); } });
 }
 async function printNow() {
   const values = mode === "stock"
@@ -1088,6 +1091,13 @@ async function runChecks() {
     catch (e) { tc.stock = { s: "error", text: friendlyError(e) }; }
   }
   tc.busy = false; drawCheck();
+  // For the managers' Tablet usage page: what wasn't working on this tablet
+  const problems = [
+    !printer.connected && "printer", tc.net === "bad" && "internet",
+    tc.stock && !["ok", "nonet"].includes(tc.stock.s) && "stock",
+    queueLoad().length && "queue", APP_VERSION && updateReady() && "version",
+  ].filter(Boolean);
+  logEv("tablet_check", problems.length ? `Not working: ${problems.join(", ")}` : "All good", { problems });
 }
 function drawCheck() {
   if (!$("#tcheck").classList.contains("on")) return;
