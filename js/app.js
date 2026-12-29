@@ -41,7 +41,7 @@ const MODES = {
   },
 };
 const vals = { order: "", sumup: "", tablet: "", name: "", location: "", code: "", text: "", serial: "" };
-let mode = "order", active = null, copies = 1, typing = false, caseMode = "Abc", idleTimer = null;
+let mode = "order", active = null, copies = 1, typing = false, caseMode = "Abc";
 const fields = () => MODES[mode].fields;
 const fieldOf = (k) => fields().find((f) => f.k === k);
 
@@ -2399,18 +2399,16 @@ $("#backBtn").onclick = async () => {
 $("#setBtn").onclick = openSettings;
 
 /* ---------- tablet niceties ---------- */
-// Back to the start screen after 3 minutes of no use
 let lockTimer = null;
+// Untouched for the sign-out time (Settings, 60 min by default): sign out to "Who's using the
+// tablet?". Until then the tablet stays on whatever screen it's on, so a job left for a few
+// minutes is still there. A tap, a key or a scan counts as using it.
 function poke() {
-  clearTimeout(idleTimer); clearTimeout(lockTimer);
-  idleTimer = setTimeout(async () => {
-    if (!S.person) return;
-    if (takeItem && !(await takeSave(true))) return; // keep an unsaved count on screen if saving failed
-    hideOverlay(); closeCamera(); closeSheet(); $("#buildSheet").classList.remove("on"); pickForTake = false; home();
-  }, Math.min(180000, settings.lockMins * 60000 - 1000));
+  clearTimeout(lockTimer);
   if (S.person) lockTimer = setTimeout(() => lockNow(true), settings.lockMins * 60000);
 }
 document.addEventListener("pointerdown", poke);
+document.addEventListener("keydown", poke, true);
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 // Keep the screen on while the app is open
 async function keepAwake() {
@@ -3419,6 +3417,7 @@ async function lockNow(idle = false) {
   if (!S.person) return;
   if (takeItem && !(await takeSave(true))) { if (!idle) return; }
   takeItem = null; bookItem = null; pickForTake = false;
+  if (idle) { closeCamera(); closeSheet(); $("#buildSheet").classList.remove("on"); }
   if (takeMode === "damage") dmg = dmgFresh();
   off = offFresh();
   Object.keys(vals).forEach((k) => (vals[k] = ""));
