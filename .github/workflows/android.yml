@@ -30,6 +30,10 @@ jobs:
       - name: Install
         run: npm ci
 
+      # No new app is released unless the tests pass
+      - name: Tests
+        run: npm test
+
       - name: Copy the web app into the Android project
         env:
           VERSION_CODE: ${{ github.run_number }}
