@@ -443,6 +443,7 @@ export class Printer {
     this._check(s);
 
     await this.command(CMD.START_PRINT, 0);
+    let allSent = false; // the whole job has reached the printer: from here the label may come out whatever happens
     try {
       for (let tries = 0; ; tries++) {
         await sleep(100);
@@ -463,6 +464,7 @@ export class Printer {
             await sleep(20);
           }
           await this.sendChunk(chunk);
+          if (p === sequence.length - 1 && chunk === chunks[chunks.length - 1]) allSent = true;
           await sleep(20);
           await this.command(CMD.BUF_FULL, chunk.length, speed);
         }
@@ -475,6 +477,7 @@ export class Printer {
       }
     } catch (e) {
       await this.stop().catch(() => {});
+      if (allSent && e && typeof e === "object") e.maybePrinted = true;
       throw e;
     }
   }

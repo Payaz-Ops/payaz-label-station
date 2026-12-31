@@ -58,6 +58,9 @@ async function newPin(pin) {
   return { salt, hash: await pinHash(pin, salt) };
 }
 const err = (code, message) => Object.assign(new Error(message), { code });
+/** Without internet a list comes back empty instead of failing: that must never be shown as
+ *  "no stock" or "no orders". */
+const live = (snap) => { if (snap.metadata && snap.metadata.fromCache) throw err("offline", "Can't reach Payaz Stock. Check the internet connection."); return snap; };
 
 /* Shared sign-in across tablets: the Payaz Stock server keeps everyone's PIN (as a
    hash) and, for a tablet a manager has connected, checks a PIN and returns a
@@ -319,12 +322,12 @@ export const stock = {
         const inst = instance(p.appName);
         await inst.auth.authStateReady();
         const u = inst.auth.currentUser;
-        if (u && u.uid === p.id) return { db: inst.db, who: { id: u.uid, name: p.name } };
+        if (u && u.uid === p.id) return { db: inst.db, user: u, who: { id: u.uid, name: p.name } };
       }
     }
     init();
     if (!this.user) throw new Error("Sign in to the stock app first.");
-    return { db, who: { id: this.user.uid, name: this.userName } };
+    return { db, user: this.user, who: { id: this.user.uid, name: this.userName } };
   },
 
   /** Back to "Who's using the tablet?". Each person stays signed in underneath. */
@@ -376,7 +379,7 @@ export const stock = {
   async refresh() {
     init();
     const [itemSnap, locSnap, catSnap] = await Promise.all([
-      getDocs(collection(db, "items")),
+      getDocs(collection(db, "items")).then(live),
       getDocs(collection(db, "locations")).catch(() => null),
       getDocs(collection(db, "categories")).catch(() => null),
     ]);
@@ -390,7 +393,25 @@ export const stock = {
     this.items = items;
     this.locations = [...locs].sort();
     this.categories = [...cats].sort();
+    this.loadedAt = Date.now();
     return items;
+  },
+  loadedAt: 0,
+  /** Load the stock list again if it's older than this (other tablets and the website change it too). */
+  async refreshIfOld(ms = 120000) {
+    if (this.items.length && Date.now() - this.loadedAt < ms) return false;
+    await this.refresh();
+    return true;
+  },
+  /** The latest record of just these items (a stock figure about to be shown or relied on). */
+  async refreshItems(ids) {
+    init();
+    const snaps = await Promise.all([...new Set(ids)].map((id) => getDoc(doc(db, "items", id))));
+    for (const snap of snaps) {
+      if (!snap.exists()) continue;
+      const i = this.items.findIndex((x) => x.id === snap.id);
+      if (i >= 0) this.items[i] = { id: snap.id, ...snap.data() };
+    }
   },
 
   /** The code the stock app prints on its labels and finds when scanned. */
@@ -453,6 +474,9 @@ export const stock = {
       // A count (newQuantity) is of what's on site: stock kept off site is added back on
       const newQty = newQuantity !== undefined ? Math.max(0, Math.round(newQuantity)) + off : Math.max(0, oldQty + Math.round(change || 0));
       if (off > 0 && newQty < off) throw new Error(`Only ${Math.max(0, oldQty - off)} ${item.name} on site (${off} more are off site). A manager can bring them back on site.`);
+      // A count that matches the record: nothing to change
+      if (newQuantity !== undefined && newQty === oldQty) { result = { item, oldQty, newQty, movement: null }; return; }
+      const why = typeof reason === "function" ? reason(item) : reason;
       const movement = {
         id: movId, timestamp: now, item_id: item.id, item_name: item.name, item_sku: item.SKU,
         serial_number: null,
@@ -460,7 +484,7 @@ export const stock = {
         quantity_delta: Math.abs(newQty - oldQty),
         location_from: item.location, location_to: item.location,
         user_id: this.user.uid, user_name: this.userName,
-        reason: `${reason} (Old: ${oldQty} \u2192 New: ${newQty})`,
+        reason: `${why} (Old: ${oldQty} \u2192 New: ${newQty})`,
         source,
       };
       tx.update(itemRef, { quantity_on_hand: newQty, updated_at: now });
@@ -476,7 +500,8 @@ export const stock = {
   saveCount(item, counted) {
     return this.adjustStock(item.id, {
       newQuantity: counted,
-      reason: `Stock Take Audit (Recorded: ${onSite(item)}, Counted: ${counted})${offSite(item) ? ` [${offSite(item)} off site not counted]` : ""}`,
+      // Written from the record as it is when saved, not the list on this tablet
+      reason: (item) => `Stock Take Audit (Recorded: ${onSite(item)}, Counted: ${counted})${offSite(item) ? ` [${offSite(item)} off site not counted]` : ""}`,
     });
   },
   /** Add or remove stock by scanning (same reason text as the stock app's scan modes). */
@@ -667,13 +692,14 @@ export const stock = {
   },
 
   /* ---------- website orders (WooCommerce, copied in by Payaz Stock) ---------- */
-  async ordersApi(path, body = {}) {
-    init();
+  async ordersApi(path, body = {}, user = null) {
+    if (!user) { init(); user = this.user; }
+    if (!user) throw new Error("Sign in to the stock app first.");
     let r;
     try {
       r = await fetch(`${SERVER}/api/orders/${path}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await this.user.getIdToken()}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
         body: JSON.stringify(body),
       });
     } catch (e) { throw err("offline", "Can't reach Payaz Stock. Check the internet connection."); }
@@ -685,13 +711,13 @@ export const stock = {
   /** Paid orders still waiting on the website (every stage). */
   async webOrders() {
     init();
-    const snap = await getDocs(query(collection(db, "web_orders"), where("on_website", "==", true)));
+    const snap = live(await getDocs(query(collection(db, "web_orders"), where("on_website", "==", true))));
     return snap.docs.map((d) => d.data());
   },
   /** Parts lists: { [product_id]: recipe }. */
   async orderRecipes() {
     init();
-    const snap = await getDocs(collection(db, "order_recipes"));
+    const snap = live(await getDocs(collection(db, "order_recipes")));
     const m = {};
     snap.forEach((d) => { const r = d.data(); m[String(r.product_id)] = r; });
     return m;
@@ -724,7 +750,11 @@ export const stock = {
   /** Multi-unit orders. action "tag" (reader), "untag", or "label" (tablet). Returns { units, done }. */
   unitOrder(orderId, action, n, total, reader = "", tablet = "") { return this.ordersApi("unit", { orderId, action, n, total, reader, tablet, device: this.deviceName }); },
   /** An Order Label was printed: marks the website order with that number as done (if it was made). */
-  labelledOrder(number, sumup, tablet) { return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }); },
+  async labelledOrder(number, sumup, tablet, personId = null) {
+    // Under the person who printed it, even if someone else is using the tablet by the time it's sent
+    const { user } = await this._ctx(personId);
+    return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }, user);
+  },
   /** Orders whose picked card readers / tablets weren't scanned out on an Order Label in time.
    *  Returns { orders: [{ id, number, customer, stage, picked_at, picked_by, missing: [{ item_id, name, qty }] }], days }. */
   unaccounted() { return this.ordersApi("unaccounted", {}); },
@@ -965,7 +995,7 @@ export const stock = {
   /** The Production Floor tiles set up in Payaz Stock, in the same order. */
   async productionTiles() {
     init();
-    const snap = await getDocs(collection(db, "production_tiles"));
+    const snap = live(await getDocs(collection(db, "production_tiles")));
     const tiles = [];
     snap.forEach((d) => tiles.push({ id: d.id, ...d.data() }));
     tiles.sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
