@@ -4,7 +4,9 @@ android {
     namespace = "com.payaz.labelstation"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.payaz.labelstation"
+        // TEST_APP=1: "Payaz Labels TEST", a separate app that sits beside the real one
+        applicationId "com.payaz.labelstation" + (System.getenv("TEST_APP") ? ".test" : "")
+        manifestPlaceholders = [appLabel: System.getenv("TEST_APP") ? "Payaz Labels TEST" : "@string/app_name"]
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // Set by the GitHub build: each build gets a higher number so updates install over the top
