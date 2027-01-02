@@ -219,6 +219,8 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 #sheet .head { display: flex; gap: 14px; align-items: center; }
 .seg button { flex: 1; background: #eef2f6; padding: 10px; font-weight: 700; border: 3px solid transparent; }
 .seg button.on { border-color: var(--teal); background: #e3f6f7; }
+#takeModes { flex-wrap: wrap; }
+#takeModes button { flex: 1 0 auto; }
 .withbtn { display: flex; gap: 8px; }
 .withbtn .inp { flex: 1; min-width: 0; }
 .withbtn button { background: #eef2f6; font-weight: 700; padding: 0 14px; white-space: nowrap; }
@@ -251,6 +253,15 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 .counter .num small { font-size: 13px; font-weight: 700; color: var(--muted); }
 .change { text-align: center; font-weight: 700; font-size: 18px; }
 .change.up { color: #2f8a3a; } .change.down { color: #b3263a; }
+.dlvlist { flex: 1; min-height: 90px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.dlvlist button.dlvorder { background: #eef2f6; border-radius: 12px; padding: 12px 16px; text-align: left; font-size: 18px; font-weight: 800; min-height: 70px; }
+.dlvlist small { display: block; color: var(--muted); font-size: 14px; font-weight: 600; }
+.dlvlist small.late { color: #b3263a; font-weight: 800; }
+.dlvline { display: flex; align-items: center; gap: 10px; border: 2px solid var(--line); border-radius: 12px; padding: 8px 12px; font-size: 17px; font-weight: 800; }
+.dlvline.on { border-color: var(--teal); background: #e3f6f7; }
+.dlvline.done { opacity: .65; }
+.dlvline > div { flex: 1; min-width: 0; }
+.dlvline button { min-width: 56px; min-height: 52px; background: #eef2f6; border-radius: 10px; font-size: 20px; font-weight: 800; }
 .takebtns { display: flex; gap: 10px; margin-top: auto; }
 .takebtns .print { flex: 1; min-height: 70px; font-size: 26px; }
 .session { flex: 1; overflow-y: auto; background: var(--card); border-radius: var(--r); padding: 6px 0; }
@@ -719,7 +730,7 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 <section id="stock" class="screen">
   <div id="takeMain" style="display:none">
     <div class="takeleft">
-      <div class="seg modes" id="takeModes"><button data-m="take" class="on">Stock take</button><button data-m="add">Add stock</button><button data-m="remove">Remove stock</button><button data-m="bookin">Book in serials</button><button data-m="spot">Spot check</button><button data-m="offsite" id="modeOffsite" style="display:none">Off site</button></div>
+      <div class="seg modes" id="takeModes"><button data-m="take" class="on">Stock take</button><button data-m="add">Add stock</button><button data-m="remove">Remove stock</button><button data-m="delivery">Delivery</button><button data-m="bookin">Book in serials</button><button data-m="spot">Spot check</button><button data-m="offsite" id="modeOffsite" style="display:none">Off site</button></div>
       <div class="takecard" id="takeCard"></div>
     </div>
     <div class="takeright">

@@ -3,7 +3,7 @@
 const VERSION = "payaz-labels-v19";
 const FILES = [
   "./", "index.html", "manifest.webmanifest",
-  "js/app.js", "js/labels.js", "js/printer.js", "js/log.js", "js/orders.js", "js/version.js", "js/count.js", "js/unsaved.js", "js/serials.js", "js/qrcode.js", "js/stock.js", "js/firebase.js", "js/lzma.js",
+  "js/app.js", "js/labels.js", "js/printer.js", "js/log.js", "js/orders.js", "js/version.js", "js/count.js", "js/delivery.js", "js/unsaved.js", "js/serials.js", "js/qrcode.js", "js/stock.js", "js/firebase.js", "js/lzma.js",
   "fonts/Montserrat-Regular.ttf", "fonts/Montserrat-Medium.ttf", "fonts/Montserrat-Bold.ttf",
   "fonts/Montserrat-Black.ttf", "fonts/AtkinsonHyperlegible-Bold.ttf", "fonts/Inter-latin.woff2",
   "img/logo-white.png", "img/icon-192.png", "img/icon-512.png",
