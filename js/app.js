@@ -531,8 +531,19 @@ function queueAddLabelled(values) {
   q.push({ labelled: true, serial: "", order, sumup: values.sumup || "", tablet: values.tablet || "", name: "Label", personId: S.person && S.person.id, at: new Date().toISOString() });
   queueSave(q);
 }
-const queueSame = (x, y) => x.serial === y.serial && x.order === y.order && !!x.labelled === !!y.labelled;
-const queueText = (x) => x.labelled ? `Order ${x.order}: label printed` : `${x.name} ${x.serial} ${x.custom ? "on custom label" : "on order"} ${x.order}`;
+/** One unit's label of an order with several was printed: kept in the same way. */
+function queueAddUnit(o, n, total, tablet) {
+  const x = { unit: n, orderId: o.id, total, serial: "", order: String(o.number), tablet: tablet || "", name: "Label", personId: S.person && S.person.id, at: new Date().toISOString() };
+  queueSave([...queueLoad().filter((y) => !queueSame(x, y)), x]);
+  return x;
+}
+/** An order's units, with the ones whose label is printed but not sent yet counted as labelled. */
+const withWaiting = (orderId, units) => units.map((u) => {
+  const x = queueLoad().find((y) => y.unit === u.n && y.orderId === orderId);
+  return x && !u.labelled_at ? { ...u, tablet: x.tablet, labelled_at: x.at } : { ...u };
+});
+const queueSame = (x, y) => x.serial === y.serial && x.order === y.order && !!x.labelled === !!y.labelled && (x.unit || 0) === (y.unit || 0);
+const queueText = (x) => x.unit ? `Order ${x.order}: unit ${x.unit} labelled` : x.labelled ? `Order ${x.order}: label printed` : `${x.name} ${x.serial} ${x.custom ? "on custom label" : "on order"} ${x.order}`;
 const NETWORK_CODES = ["offline", "http-500", "http-502", "http-503", "http-504", "unavailable", "deadline-exceeded", "auth/network-request-failed", "timeout", "aborted", "internal", "resource-exhausted", "locked"];
 const isNetworkError = (e) => !navigator.onLine || NETWORK_CODES.includes(e && e.code) || /offline|network|fetch/i.test((e && e.message) || "");
 function withTimeout(p, ms = 12000) {
@@ -626,16 +637,17 @@ async function queueSend() {
   queueBusy = true;
   try {
     for (const x of queueLoad()) {
-      if (x.labelled) {
+      if (x.labelled || x.unit) {
         try {
-          await withTimeout(S.labelledOrder(x.order, x.sumup, x.tablet, x.personId), 20000);
+          if (x.unit) await withTimeout(S.unitOrder(x.orderId, "label", x.unit, x.total, "", x.tablet, x.personId), 20000).catch((e) => { if (e.code !== "done") throw e; }); // done: it had saved the first time
+          else await withTimeout(S.labelledOrder(x.order, x.sumup, x.tablet, x.personId), 20000);
           queueSave(queueLoad().filter((y) => !queueSame(x, y)));
           if (oData.loaded) loadOrders(false);
         } catch (e) {
           // No answer, or nobody signed in who can send it: keep it and carry on with the rest
           if (isNetworkError(e) || !S.person) continue;
           queueSave(queueLoad().filter((y) => !queueSame(x, y)));
-          queueNote(`Order ${x.order}: its label was printed, but it couldn't be marked done: ${friendlyError(e)}. Tell a manager.`);
+          queueNote(`Order ${x.order}: ${x.unit ? `unit ${x.unit}'s` : "its"} label was printed, but it couldn't be marked done: ${friendlyError(e)}. Tell a manager.`);
         }
         continue;
       }
@@ -1455,7 +1467,7 @@ document.querySelectorAll("[data-sc]").forEach((b) => (b.onclick = () => saveSet
 $("#reloadBtn").onclick = () => location.reload();
 
 document.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => openMode(b.dataset.go)));
-$("#goStock").onclick = () => { pickForTake = false; if (takeMode === "damage") { takeMode = "take"; dmg = dmgFresh(); } openStock("take"); };
+$("#goStock").onclick = () => { pickForTake = false; dmg = dmgFresh(); if (!takeItem) setJob(""); openStock("take"); };
 $("#goDamage").onclick = () => { pickForTake = false; takeItem = null; takeMode = "damage"; dmg = dmgFresh(); openStock("take"); };
 $("#goStockLabel").onclick = () => { pickForTake = false; openStock("labels"); };
 $("#goLog").onclick = openLog;
@@ -1469,7 +1481,6 @@ S.watch(() => { stockReady = true; if ($("#stock").classList.contains("on")) ope
 async function openStock(view = stockView) {
   stockView = view;
   $("#hdrTitle").textContent = pickForTake ? (takeMode === "damage" ? "Choose the damaged item" : "Choose an item to count") : view === "take" ? (takeMode === "damage" ? "Log damage" : "Stock") : "Stock Label";
-  $("#takeModes").style.display = takeMode === "damage" ? "none" : "";
   show("stock"); poke();
   const signedIn = S.user && S.isStaff;
   if (!signedIn) { showWho(); return; }
@@ -1714,7 +1725,7 @@ function drawSpot(card) {
       <div class="meta">${s.counted || 0} items counted · ${s.correct || 0} correct${s.short ? ` · ${s.short} short` : ""}${s.over ? ` · ${s.over} over` : ""}</div>
       ${wrong.length ? `<div class="meta" style="line-height:1.6">${wrong.map((x) => `<b>${esc(x.name)}</b>: ${x.diff < 0 ? `${-x.diff} short` : x.diff > 0 ? `${x.diff} over` : `${(x.extra || []).length + (x.missing || []).length} serial problem${(x.extra || []).length + (x.missing || []).length === 1 ? "" : "s"}`}${(x.missing || []).length ? ` (missing ${x.missing.map(esc).join(", ")})` : ""}${(x.extra || []).length ? ` (${x.extra.map(esc).join(", ")}: put aside for a manager)` : ""}`).join("<br>")}</div>` : ""}
       <div class="takebtns"><button class="print" id="spDone">DONE</button></div>`;
-    $("#spDone").onclick = () => { spot = { ...spot, check: null, msg: null }; takeMode = "take"; refreshSpotDue(); drawTake(); };
+    $("#spDone").onclick = () => { spot = { ...spot, check: null, msg: null }; setJob(""); refreshSpotDue(); drawTake(); };
     return;
   }
   const id = spotCurrentId(), item = spotItem(id), serial = item.tracking_type === "serial";
@@ -1836,11 +1847,27 @@ async function spotAdvance(id, item, ok, diff, cost, missing, extra) {
 /* ---------- stock take (Stock button) ---------- */
 // Same as the stock app's Stock Take / Add Stock / Remove Stock scan modes:
 // each scan of the item counts 1; the result is saved with the same history text.
-let takeMode = "take", takeItem = null, takeCount = 0, takeLoc = "";
+// takeMode: the stock job being done. "" until someone chooses one, so a scan never changes stock by accident
+let takeMode = "", takeItem = null, takeCount = 0, takeLoc = "";
 let takeSaveId = ""; // the same for every try at saving this count, so adding or removing can only happen once
 let takeCounted = false; // false until something is scanned, tapped or typed: an item only looked up is never saved
 let takeSaving = null;   // while a count is being saved: { id, count, mode, done: Promise }
 const takeSession = [];
+const JOBS = [
+  ["take", "Stock take", "Count a shelf. Your count replaces the number in stock."],
+  ["add", "Add stock", "Each scan adds 1."],
+  ["remove", "Remove stock", "Each scan takes 1 off."],
+  ["delivery", "Delivery", "Something has arrived: tick it off its supplier order."],
+  ["bookin", "Book in serials", "New card readers and tablets, by serial number."],
+  ["spot", "Spot check", "Count a few products the app picks for you."],
+  ["offsite", "Off site", "Take stock to an event or a customer, and bring it back."],
+];
+/** Change stock job. "": none, which shows the list of jobs. */
+function setJob(job) { takeMode = job; takeItem = null; bookItem = null; bookMsg = null; bookRef = ""; dlv = dlvFresh(); }
+function drawJobs(card) {
+  card.innerHTML = `<h2>What do you want to do?</h2><div class="jobs">${JOBS.filter(([id]) => id !== "offsite" || S.isManager).map(([id, name, text]) => `<button data-job="${id}"><b>${name}</b><small>${text}</small></button>`).join("")}</div>`;
+  card.querySelectorAll("[data-job]").forEach((b) => (b.onclick = () => { setJob(b.dataset.job); drawTake(); poke(); }));
+}
 const MODE_TEXT = {
   take: { name: "Stock take", counter: "COUNTED", hint: "Scan every unit of an item: each scan counts 1. Scanning the next item saves this one." },
   add: { name: "Add stock", counter: "ADDING", hint: "Scan each unit you're putting into stock." },
@@ -1856,12 +1883,14 @@ function takeResult() {
   return takeMode === "take" ? takeCount : takeMode === "add" ? old + takeCount : Math.max(0, old - takeCount);
 }
 function drawTake() {
-  document.querySelectorAll("#takeModes button").forEach((b) => b.classList.toggle("on", b.dataset.m === takeMode));
-  $("#modeOffsite").style.display = S.isManager ? "" : "none";
+  if (takeMode === "offsite" && !S.isManager) takeMode = "";
+  $("#takeJob").style.display = takeMode && takeMode !== "damage" ? "" : "none";
+  $("#takeJobName").textContent = takeMode && takeMode !== "damage" ? MODE_TEXT[takeMode].name : "";
   $("#takeNew").style.display = takeMode === "damage" ? "none" : "";
-  if (takeMode === "offsite" && !S.isManager) takeMode = "take";
+  $("#takeFind").style.display = takeMode ? "" : "none";
   const M = MODE_TEXT[takeMode], card = $("#takeCard");
-  if (takeMode === "offsite") drawOffSite(card);
+  if (!takeMode) drawJobs(card);
+  else if (takeMode === "offsite") drawOffSite(card);
   else if (takeMode === "damage") drawDamage(card);
   else if (takeMode === "spot") drawSpot(card);
   else if (takeMode === "delivery") drawDelivery(card);
@@ -2361,6 +2390,7 @@ async function dmgPrint() {
 }
 
 async function takeScan(code) {
+  if (!takeMode) { if (code) overlay("Choose a job first", "Tap what you want to do, then scan. Nothing has been changed.", false, false); return; }
   if (takeMode === "bookin") { bookScan(code); return; }
   if (takeMode === "spot") { spotScan(code); return; }
   if (takeMode === "damage") { dmgScan(code); return; }
@@ -2440,12 +2470,12 @@ async function takeSaveNow(auto) {
     return false;
   }
 }
-document.querySelectorAll("#takeModes button").forEach((b) => (b.onclick = async () => {
-  if (b.dataset.m === takeMode) return;
-  if (takeItem && !(await takeSave(true))) return;
-  if (!(await dlvSave())) return;
-  takeMode = b.dataset.m; bookItem = null; bookMsg = null; bookRef = ""; dlv = dlvFresh(); drawTake();
-}));
+/** Back to the list of stock jobs, saving any count first. */
+async function leaveJob() {
+  if ((takeItem && !(await takeSave(true))) || !(await dlvSave())) return;
+  setJob(""); drawTake(); poke();
+}
+$("#takeJobChange").onclick = leaveJob;
 $("#takeFind").onclick = () => { pickForTake = true; stockSearch = ""; openStock("take"); };
 $("#takeNew").onclick = () => openNewItem({});
 // Leaving the stock screens saves any count in progress first.
@@ -2596,7 +2626,7 @@ $("#niSave").onclick = async () => {
 
 /* ---------- log screen ---------- */
 let search = "";
-function openLog() { search = ""; $("#hdrTitle").textContent = "Log"; show("log"); drawLog(); poke(); syncLabels().then(() => { if ($("#log").classList.contains("on")) drawLog(); }); }
+function openLog() { search = ""; $("#hdrTitle").textContent = "Label log"; show("log"); drawLog(); poke(); syncLabels().then(() => { if ($("#log").classList.contains("on")) drawLog(); }); }
 /* ---------- updates: a newer version of this app on GitHub ---------- */
 // Checked at start-up and every 3 hours. "Update now" downloads the new app in Chrome;
 // Android then asks to install it (settings, sign-ins and PINs are kept).
@@ -2792,6 +2822,7 @@ $("#backBtn").onclick = async () => {
   if ($("#addme").classList.contains("on")) { await S.cancelPerson(); return showWho(); }
   if ($("#newitem").classList.contains("on")) return openStock();
   if ($("#stock").classList.contains("on") && pickForTake) { pickForTake = false; return openStock("take"); }
+  if ($("#stock").classList.contains("on") && stockView === "take" && takeMode && takeMode !== "damage") return leaveJob();
   if ($("#stock").classList.contains("on")) return leaveToHome();
   if ($("#pick").classList.contains("on")) return pausePick();
   if ($("#batch").classList.contains("on")) return openOrders();
@@ -3159,7 +3190,7 @@ function parseUnitCode(code) {
 
 let un = { order: null, plan: null, phase: "tag", units: [], pending: 0, msg: null, busy: false };
 function openUnits(o, phase, msg = null) {
-  un.order = o; un.plan = unitPlan(o); un.phase = phase; un.units = (o.units || []).map((u) => ({ ...u })); un.pending = 0; un.busy = false;
+  un.order = o; un.plan = unitPlan(o); un.phase = phase; un.units = withWaiting(o.id, o.units || []); un.pending = 0; un.busy = false;
   un.msg = msg || (phase === "tag"
     ? ["info", "Fit a card reader, then scan the barcode on its box.", "A unit tag prints: stick it on that unit and leave it on until its Order Label goes over it."]
     : ["info", "Scan a unit's tag.", un.plan.tablets ? "Then scan the tablet going in that unit, and its Order Label prints." : "Its Order Label prints."]);
@@ -3204,7 +3235,7 @@ async function printUnitTag(n, again = false) {
 }
 async function saveUnit(action, n, extra = {}) {
   const r = await S.unitOrder(un.order.id, action, n, un.plan.total, extra.reader || "", extra.tablet || "");
-  un.units = r.units || un.units; un.order.units = un.units; un.order.unit_total = un.plan.total;
+  un.units = r.units ? withWaiting(un.order.id, r.units) : un.units; un.order.units = un.units; un.order.unit_total = un.plan.total;
   return r;
 }
 function untagUnit(n) {
@@ -3278,16 +3309,26 @@ async function unitsScan(code) {
     await labelUnit(un.pending, c.serial, c.note);
   } finally { un.busy = false; }
 }
-/** Save that a unit's label has printed, offering to try again. null if they leave it. */
+/** Save that a unit's label has printed. Without internet it's kept and sent later, so the next
+ *  unit can carry on. Anything else offers to try again: null if they leave it. */
 async function saveLabelled(n, tablet) {
-  for (let tries = 1; ; tries++) {
-    try { return await withTimeout(saveUnit("label", n, { tablet }), 35000); }
-    catch (e) {
-      // The last unit was saved the first time and only the answer was lost: the order is done
-      if (e.code === "done" && tries > 1) return { done: true };
+  const waiting = queueAddUnit(un.order, n, un.plan.total, tablet);
+  const sent = () => queueSave(queueLoad().filter((y) => !queueSame(waiting, y)));
+  for (;;) {
+    try {
+      const r = await withTimeout(saveUnit("label", n, { tablet }), 35000);
+      sent(); return r;
+    } catch (e) {
+      // It had saved already and only the answer was lost: the order is done
+      if (e.code === "done") { sent(); return { done: true }; }
+      if (isNetworkError(e)) {
+        un.units = withWaiting(un.order.id, un.units); un.order.units = un.units;
+        return { queued: true, done: un.units.length >= un.plan.total && un.units.every((u) => u.labelled_at) };
+      }
+      sent();
       const again = await new Promise((resolve) => {
         const answer = (yes) => { $("#ovBtn").onclick = hideOverlay; hideOverlay(); resolve(yes); };
-        overlay(`Unit ${n}'s label printed, but isn't saved yet`, `${friendlyError(e)}\n\nDon't print it again. ${isNetworkError(e) ? "Tap Try again when the internet is back." : "Tap Try again, or tell a manager."}`, true, false, { label: "Try again", closeLabel: "Leave it", run: () => answer(true) });
+        overlay(`Unit ${n}'s label printed, but isn't saved yet`, `${friendlyError(e)}\n\nDon't print it again. Tap Try again, or tell a manager.`, true, false, { label: "Try again", closeLabel: "Leave it", run: () => answer(true) });
         $("#ovBtn").onclick = () => answer(false);
       });
       if (!again) return null;
@@ -3307,11 +3348,12 @@ async function labelUnit(n, tablet, note = "") {
     const r = await saveLabelled(n, tablet);
     if (!r) return;
     un.pending = 0;
+    if (r.queued && !d.queued.length) d.problems.push(`No internet: unit ${n} will be marked labelled in Payaz Stock automatically as soon as it's back. Don't print it again.`);
     if (r.done) {
       oData.loaded && loadOrders(false);
       const fin = () => { un.order = null; openOrders("done"); };
       const photo = photoButton(o.number, fin, () => { $("#ovBtn").onclick = hideOverlay; });
-      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length, false, photo && { ...photo, closeLabel: "OK" });
+      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. ${r.queued ? "It moves to the Done today list" : "It's on the Done today list"}${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length, false, photo && { ...photo, closeLabel: "OK" });
       $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; fin(); };
       return;
     }
@@ -3338,7 +3380,7 @@ $("#mkUnits").onclick = () => { if (mk.order) openUnits(mk.order, "tag"); };
 async function openPick(o, takeOver = false) {
   if (!o) return;
   const st = orderStatus(o);
-  if (st.missing) return overlay(`Parts not set for ${st.plan.missing.join(", ")}`, "A manager can set them on the website: Payaz Stock > Website orders > Parts lists.", true);
+  if (st.missing) return overlay(`Parts not set for ${st.plan.missing.join(", ")}`, "A manager can set them on the website: Payaz Stock > Orders > Parts lists.", true);
   overlay(`Opening #${o.number}…`, "", false, true);
   let r;
   try { r = await S.startPick(o.id, takeOver); }
@@ -3566,7 +3608,7 @@ function btState() {
 function openBatch() {
   if (!oData.loaded) return;
   const saved = btRestore(), eligible = batchEligible().map((o) => o.id);
-  if (!eligible.length) return overlay("Nothing for a pick list", "Every waiting order is already being picked, or still needs its parts set on the website (Website orders > Parts lists).");
+  if (!eligible.length) return overlay("Nothing for a pick list", "Every waiting order is already being picked, or still needs its parts set on the website (Orders > Parts lists).");
   if (saved) bt = { ...saved, ids: saved.ids.filter((id) => eligible.includes(id)), msg: ["info", "Carrying on with your pick list.", "Scan the next part."] };
   else bt = { ids: eligible, counts: {}, seen: [], started: new Date().toISOString(), msg: ["info", "Pick every part on the list, in shelf order.", "Scan each one, or tap it to tick it off. No serial numbers needed until Make."] };
   $("#hdrTitle").textContent = "Pick list"; show("batch"); poke();
@@ -3729,7 +3771,7 @@ function drawManual() {
   const list = mo.products.filter((p) => !q || p.name.toLowerCase().includes(q));
   $("#moSearch").textContent = mo.search ? `\u{1F50D} ${mo.search}` : "\u{1F50D} Find a product";
   $("#moProducts").innerHTML = list.length ? list.map((p) => `<button class="o-prodbtn" data-mp="${p.product_id}"><span>${esc(p.name)}</span><small>${oData.recipes[String(p.product_id)] ? "parts set" : "no parts list"}</small></button>`).join("")
-    : `<div class="o-empty">${mo.products.length ? "No products match." : mo.state === "failed" ? "Couldn't load the products. Check the internet, then tap Cancel and open this again." : !mo.state ? "Loading…" : "No products yet. A manager can bring them in on the website: Website orders > Parts lists."}</div>`;
+    : `<div class="o-empty">${mo.products.length ? "No products match." : mo.state === "failed" ? "Couldn't load the products. Check the internet, then tap Cancel and open this again." : !mo.state ? "Loading…" : "No products yet. A manager can bring them in on the website: Orders > Parts lists."}</div>`;
   $("#moProducts").querySelectorAll("[data-mp]").forEach((b) => (b.onclick = () => {
     const p = mo.products.find((x) => x.product_id === Number(b.dataset.mp));
     mo.lines.push({ product_id: p.product_id, name: p.name, qty: 1, opts: {} });
@@ -3898,6 +3940,15 @@ async function lockNow(idle = false) {
   if (!S.person) return;
   if (takeItem && !(await takeSave(true))) { if (!idle) return; }
   if (!(await dlvSave())) { if (!idle) return; queueNote(`The count for delivery ${dlv.order.number} may not have been saved. Check the order in Payaz Stock before counting it again.`); }
+  // Serials scanned a moment ago save in turn: let them finish under this person's name
+  let saved = false;
+  const saving = Promise.all([bookQueue, dlvQueue]).then(() => { saved = true; });
+  await Promise.race([saving, new Promise((done) => setTimeout(done, 250))]);
+  if (!saved) {
+    overlay("Saving the last serials\u2026", "", false, true);
+    await Promise.race([saving, new Promise((done) => setTimeout(done, 20000))]);
+    if (!saved) queueNote("The last serials scanned may not have been saved. Scan them again: any already booked in will say so.");
+  }
   dlv = dlvFresh();
   takeItem = null; bookItem = null; pickForTake = false;
   if (printAsk) { // nobody said whether that label came out: leave a note for whoever is next
@@ -3906,7 +3957,7 @@ async function lockNow(idle = false) {
     printAsk.answer(false);
   }
   if (idle) { closeCamera(); closeSheet(); $("#buildSheet").classList.remove("on"); }
-  if (takeMode === "damage") dmg = dmgFresh();
+  if (takeMode === "damage") dmg = dmgFresh(); else takeMode = "";
   off = offFresh();
   Object.keys(vals).forEach((k) => (vals[k] = ""));
   hideOverlay();
