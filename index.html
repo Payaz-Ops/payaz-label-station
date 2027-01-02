@@ -78,7 +78,7 @@ header .icon-btn { background: rgba(255,255,255,.2); color: #fff; height: 52px; 
 .spotdue.update { background: #0f8f87; color: #fff; }
 .logby { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
 .offdue { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 15px; font-weight: 700; color: var(--muted); }
-.offdue button { background: #eef2f6; border: 3px solid transparent; border-radius: 10px; padding: 8px 12px; font-weight: 700; font-size: 15px; }
+.offdue button { background: #eef2f6; border: 3px solid transparent; border-radius: 10px; padding: 8px 14px; min-height: 48px; font-weight: 700; font-size: 16px; }
 .offdue button.on { border-color: var(--teal); background: #e3f6f7; }
 .offdue input { font: inherit; padding: 6px 8px; border: 2px solid var(--line); border-radius: 10px; }
 .offdue b { color: var(--navy); }
@@ -125,7 +125,7 @@ header .icon-btn { background: rgba(255,255,255,.2); color: #fff; height: 52px; 
 .prodgrid.size-3 .ptile .cb { font-size: 15px; }
 .sizebar { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--card); border-radius: var(--r); padding: 6px 8px 6px 14px; font-weight: 700; color: var(--muted); }
 .sizebar button:disabled { opacity: .35; }
-.sizebar button { width: 56px; height: 48px; font-size: 26px; font-weight: 900; background: #eef2f6; color: var(--navy); }
+.sizebar button { width: 64px; height: 54px; font-size: 26px; font-weight: 900; background: #eef2f6; color: var(--navy); }
 .ptile .cb.warn { background: #fff1c2; color: #6b4e00; font-size: 14px; white-space: normal; }
 #buildSheet .bshead { display: flex; gap: 16px; align-items: center; }
 #buildSheet .bshead .pic { width: 84px; height: 84px; border-radius: 14px; background: #e9edf2; overflow: hidden; flex: none; display: flex; align-items: center; justify-content: center; font-size: 36px; }
@@ -259,7 +259,7 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 .session .it small { display: block; color: var(--muted); font-weight: 500; }
 .session .it.bad { color: #b3263a; }
 .session .itrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.session .undo { background: #eef2f6; font-weight: 700; font-size: 14px; padding: 8px 12px; flex: none; }
+.session .undo { background: #eef2f6; font-weight: 700; font-size: 16px; padding: 8px 16px; min-height: 48px; flex: none; }
 .session .it.undone { color: var(--muted); }
 .session .it.undone > .itrow > span { text-decoration: line-through; }
 .session .it.bad small { color: #b3263a; }
@@ -327,7 +327,7 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 .actions { display: flex; gap: 12px; height: 76px; }
 .actions .clear { background: #eef2f6; font-weight: 700; font-size: 20px; width: 120px; }
 .copies { display: flex; align-items: center; background: #eef2f6; border-radius: var(--r); }
-.copies button { background: transparent; width: 52px; height: 100%; font-size: 30px; font-weight: 700; }
+.copies button { background: transparent; width: 64px; height: 100%; font-size: 30px; font-weight: 700; }
 .copies span { min-width: 64px; text-align: center; font-weight: 900; font-size: 22px; line-height: 1; }
 .copies span small { display: block; font-size: 11px; font-weight: 700; color: var(--muted); }
 .print { flex: 1; background: var(--grad); color: #fff; font-size: 30px; font-weight: 900; letter-spacing: .5px; }
@@ -341,7 +341,7 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 .chip.on { border-color: var(--teal); background: #e3f6f7; }
 .chip.primary { background: var(--teal); color: #fff; }
 .stepper { display: inline-flex; align-items: center; gap: 8px; margin-right: 22px; font-weight: 700; font-size: 18px; }
-.stepper button { background: #eef2f6; width: 52px; height: 52px; font-size: 26px; font-weight: 700; }
+.stepper button { background: #eef2f6; width: 60px; height: 56px; font-size: 26px; font-weight: 700; }
 .stepper b { min-width: 76px; text-align: center; font-size: 22px; }
 .status { font-weight: 700; font-size: 17px; }
 .status.ok { color: #2f8a3a; } .status.bad { color: #b3263a; }
@@ -483,7 +483,9 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .o-tab { background: #fff; border: 3px solid var(--line); border-radius: 99px; padding: 9px 16px; font-size: 18px; font-weight: 800; color: var(--navy); display: flex; gap: 10px; align-items: center; }
 .o-tab b { background: #eef2f6; border-radius: 99px; min-width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; font-size: 17px; padding: 0 8px; }
 .o-tab.on { background: #0F172A; border-color: #0F172A; color: #fff; } .o-tab.on b { background: rgba(255,255,255,.2); }
-.o-hint { display: none; }
+.o-hint { display: none; } .o-hint.bad { display: inline; color: #b3263a; font-size: 15px; font-weight: 800; }
+.o-unsent { display: inline-block; color: #b3263a; font-size: 14px; font-weight: 800; }
+#settings summary { font-size: 18px; font-weight: 700; min-height: 32px; cursor: pointer; }
 .o-tabs > .chip { margin-left: 0; } .o-tabs #oManual { margin-left: auto; }
 .o-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; padding-bottom: 6px; }
 .o-row { background: #fff; border-radius: var(--r); border: 3px solid transparent; padding: 14px 18px; display: grid; grid-template-columns: minmax(130px, max-content) minmax(0, 1fr) auto; gap: 4px 18px; align-items: center; text-align: left; box-shadow: 0 1px 4px rgba(0,0,0,.06); width: 100%; }
@@ -550,7 +552,7 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .u-row.done { background: #f3faec; border-color: #c4e3a3; } .u-row.now { border-color: #00a0ab; background: #e3f6f7; }
 .u-row .un { font-size: 22px; font-weight: 900; color: var(--navy); width: 92px; flex: none; }
 .u-row .ud { flex: 1; font-size: 16px; font-weight: 700; color: var(--muted); } .u-row .ud b { color: var(--navy); }
-.u-row button { font-size: 15px; font-weight: 800; padding: 8px 12px; border-radius: 10px; border: 2px solid var(--line); background: #fff; color: var(--navy); }
+.u-row button { font-size: 16px; font-weight: 800; padding: 8px 14px; min-height: 48px; border-radius: 10px; border: 2px solid var(--line); background: #fff; color: var(--navy); }
 .o-step .why { display: block; font-size: 13px; font-weight: 700; color: var(--muted); margin-top: 2px; }
 .o-used { font-size: 15px; font-weight: 600; color: var(--muted); margin-top: 8px; border-top: 2px solid var(--line); padding-top: 8px; }
 
@@ -564,10 +566,10 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .o-mline .top { display: flex; align-items: center; gap: 10px; }
 .o-mline .nm { flex: 1; font-size: 19px; font-weight: 900; color: var(--navy); min-width: 0; }
 .o-mline .q { display: flex; align-items: center; gap: 6px; font-size: 20px; font-weight: 900; color: var(--navy); }
-.o-mline .q button, .o-mline .rm { width: 44px; height: 40px; background: #eef2f6; font-size: 22px; font-weight: 900; color: var(--navy); }
+.o-mline .q button, .o-mline .rm { width: 56px; height: 52px; background: #eef2f6; font-size: 22px; font-weight: 900; color: var(--navy); }
 .o-mline .ok { font-size: 13px; font-weight: 700; color: var(--muted); }
 .o-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.o-chip { border: 2px solid var(--line); background: #fff; border-radius: 99px; padding: 5px 12px; font-size: 14px; font-weight: 700; color: var(--navy); }
+.o-chip { border: 2px solid var(--line); background: #fff; border-radius: 99px; padding: 8px 16px; min-height: 48px; font-size: 16px; font-weight: 700; color: var(--navy); }
 .o-chip.on { background: #0E7C86; border-color: #0E7C86; color: #fff; }
 .o-prodbtn { background: #fff; border: 3px solid var(--line); border-radius: var(--r); padding: 10px 14px; text-align: left; width: 100%; font-size: 18px; font-weight: 800; color: var(--navy); display: flex; justify-content: space-between; gap: 10px; }
 .o-prodbtn small { font-size: 13px; font-weight: 700; color: var(--muted); }
@@ -662,6 +664,7 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
       <div class="o-small" id="rtNote" style="font-size:16px"></div>
     </div>
     <div class="actions">
+      <button class="ghost" id="rtAgain" style="display:none"></button>
       <button class="print" id="rtGo">BOOK RETURN AND PRINT</button>
     </div>
   </div>
@@ -714,15 +717,6 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 </section>
 
 <section id="stock" class="screen">
-  <div class="signin" id="stockSignin">
-    <h2>Sign in to Payaz Stock</h2>
-    <p>Use your Payaz Stock staff email and password. You only need to do this once on this tablet.</p>
-    <input class="inp" id="stEmail" type="email" autocomplete="username" placeholder="Email">
-    <input class="inp" id="stPass" type="password" autocomplete="current-password" placeholder="Password">
-    <button class="print" id="stSignInBtn" style="min-height:66px">Sign in</button>
-    <button class="linkbtn" id="stForgot">Forgot your password, or normally use Google? Set a password</button>
-    <button class="linkbtn" id="stCustom2" style="display:none">Or print a custom label without signing in</button>
-  </div>
   <div id="takeMain" style="display:none">
     <div class="takeleft">
       <div class="seg modes" id="takeModes"><button data-m="take" class="on">Stock take</button><button data-m="add">Add stock</button><button data-m="remove">Remove stock</button><button data-m="bookin">Book in serials</button><button data-m="spot">Spot check</button><button data-m="offsite" id="modeOffsite" style="display:none">Off site</button></div>
@@ -888,21 +882,40 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
     <div class="chips" style="margin-top:12px">
       <button class="chip primary" id="connectBtn">Connect printer</button>
       <button class="chip" id="testBtn">Print a test label</button>
-      <button class="chip" id="allDevicesBtn">Show all Bluetooth devices</button>
+      <button class="chip" id="allDevicesBtn">Printer not in the list?</button>
       <button class="chip" id="disconnectBtn">Disconnect</button>
     </div>
-    <div class="hint">Switch the printer on, close the SUPVAN/Katasymbol phone app, then tap Connect printer and choose the printer (its name usually starts with "T0"). Not in the list? Tap "Show all Bluetooth devices".</div>
+    <div class="hint">Switch the printer on, close the SUPVAN/Katasymbol phone app, then tap Connect printer and choose the printer (its name usually starts with "T0"). Not there? Tap "Printer not in the list?" to see every Bluetooth device nearby.</div>
   </div>
   <div class="card">
     <h3>Label size</h3>
     <div class="chips" id="sizeChips"></div>
-    <div style="margin-top:14px">
+  </div>
+  <div class="card">
+    <h3>This tablet</h3>
+    <button class="field" id="tabletNameBtn" style="padding:8px 14px"><div class="lbl">Tablet name (shown in the Log)</div><div class="val" id="tabletName"></div></button>
+    <div class="status" id="appVersion" style="margin-top:10px"></div>
+    <div class="hint" id="updateStatus"></div>
+    <div class="chips" style="margin-top:8px"><button class="chip primary" id="updateNow" style="display:none">Update now</button><button class="chip" id="checkUpdate">Check for updates</button><button class="chip" id="reloadBtn">Restart app</button></div>
+  </div>
+  <div class="card">
+    <h3>People and PINs</h3>
+    <div class="chips" id="lockChips"></div>
+    <div class="hint">The tablet goes back to "Who's using the tablet?" when nobody has touched it for this long. Tap your name at the top to switch person straight away.</div>
+    <div class="hint" id="shareHint" style="margin-top:8px"></div>
+    <div id="peopleList" class="peoplelist"></div>
+  </div>
+  <details class="card">
+    <summary>Printer set-up (only if labels come out wrong)</summary>
+    <h3 style="margin-top:16px">Exact label size</h3>
+    <div>
       <span class="stepper">Width <button data-d="widthMm:-1">&minus;</button><b id="wmm"></b><button data-d="widthMm:1">+</button></span>
       <span class="stepper">Height <button data-d="heightMm:-1">&minus;</button><b id="hmm"></b><button data-d="heightMm:1">+</button></span>
     </div>
-  </div>
-  <div class="card">
-    <h3>Stock label code</h3>
+    <h3 style="margin-top:18px">Print</h3>
+    <span class="stepper">Darkness <button data-d="density:-1">&minus;</button><b id="dens"></b><button data-d="density:1">+</button></span>
+    <button class="chip" id="rotBtn">Flip label upside down: <span id="rotVal"></span></button>
+    <h3 style="margin-top:18px">Stock label code</h3>
     <div class="chips">
       <button class="chip" data-sc="barcode">Barcode (any scanner)</button>
       <button class="chip" data-sc="qr">QR code (camera / 2D scanners)</button>
@@ -915,27 +928,7 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
     </div>
     <div class="hint">Landscape prints across the label (best on 50 &times; 80 mm). If landscape labels come out the wrong way round, choose the other landscape button.</div>
     <div class="hint">QR codes cope better if barcode lines print blurred, and scan easily with a phone camera. Basic laser scanners can't read them.</div>
-  </div>
-  <div class="card">
-    <h3>Print</h3>
-    <span class="stepper">Darkness <button data-d="density:-1">&minus;</button><b id="dens"></b><button data-d="density:1">+</button></span>
-    <button class="chip" id="rotBtn">Flip label upside down: <span id="rotVal"></span></button>
-    <button class="chip" id="reloadBtn" style="margin-left:10px">Restart app</button>
-  </div>
-  <div class="card">
-    <h3>This tablet</h3>
-    <button class="field" id="tabletNameBtn" style="padding:8px 14px"><div class="lbl">Tablet name (shown in the Log)</div><div class="val" id="tabletName"></div></button>
-    <div class="status" id="appVersion" style="margin-top:10px"></div>
-    <div class="hint" id="updateStatus"></div>
-    <div class="chips" style="margin-top:8px"><button class="chip primary" id="updateNow" style="display:none">Update now</button><button class="chip" id="checkUpdate">Check for updates</button></div>
-  </div>
-  <div class="card">
-    <h3>People and PINs</h3>
-    <div class="chips" id="lockChips"></div>
-    <div class="hint">The tablet goes back to "Who's using the tablet?" when nobody has touched it for this long. Tap your name at the top to switch person straight away.</div>
-    <div class="hint" id="shareHint" style="margin-top:8px"></div>
-    <div id="peopleList" class="peoplelist"></div>
-  </div>
+  </details>
 </section>
 
 <div id="sheet"><div class="box">

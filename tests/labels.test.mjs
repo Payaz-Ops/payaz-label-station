@@ -81,3 +81,18 @@ test("the spreadsheet keeps leading zeros and long serial numbers", () => {
   const csv = L.toCsv([{ ts: "2026-05-01T12:00:00Z", order: 'PZ"1', sumup: "0123", tablet: "12345678901234567" }]);
   assert.match(csv, /"PZ""1"/); assert.match(csv, /"\t0123"/); assert.match(csv, /"\t12345678901234567"/);
 });
+
+test("printing a label again doesn't start the warranty again", () => {
+  const e = (id, ts, x) => ({ id, ts, order: "500", sumup: "", tablet: "", ...x });
+  const w = L.warrantyStarts([
+    e("reprint", "2026-06-01", { sumup: "hsn1" }), e("first", "2026-01-01", { sumup: "HSN1", tablet: "T1" }),
+    e("tablet", "2026-07-01", { tablet: "T1" }), e("other", "2026-08-01", { sumup: "HSN2", tablet: "T2" }),
+    e("elsewhere", "2026-09-01", { order: "501", sumup: "HSN1" }),
+    e("bare1", "2026-02-01", { order: "9" }), e("bare2", "2026-03-01", { order: "9" }),
+  ]);
+  assert.deepEqual(w, { first: "2026-01-01", reprint: "2026-01-01", tablet: "2026-01-01", other: "2026-08-01", elsewhere: "2026-09-01", bare1: "2026-02-01", bare2: "2026-02-01" });
+});
+test("a cancelled label doesn't count towards the warranty", () => {
+  const w = L.warrantyStarts([{ id: "a", ts: "2026-01-01", order: "5", sumup: "H", cancelled: { at: "2026-01-01" } }, { id: "b", ts: "2026-02-01", order: "5", sumup: "H" }]);
+  assert.equal(w.b, "2026-02-01");
+});

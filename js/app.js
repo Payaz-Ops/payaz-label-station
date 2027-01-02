@@ -1,9 +1,11 @@
 import { renderLabel, LABEL_FONT } from "./labels.js";
 import { Printer, bluetoothSupported, isNativeApp } from "./printer.js";
-import { loadLog, addLogEntry, deleteLogEntry, cancelLogEntry, markLogSynced, mergeRemoteLog, logRow, exportCsv } from "./log.js";
+import { loadLog, addLogEntry, deleteLogEntry, cancelLogEntry, markLogSynced, mergeRemoteLog, logRow, warrantyStarts, exportCsv } from "./log.js";
 import { APP_VERSION } from "./version.js";
 import { planOrder } from "./orders.js";
 import { scanQueue, startCount, saveAction } from "./count.js";
+import { unsavedAll, unsavedFor, keepUnsaved, unsavedSent, dropUnsaved, canSend } from "./unsaved.js";
+import { looksLikeProductBarcode, serialProblem } from "./serials.js";
 import { stock as realStock, friendlyError as realFriendly, DAMAGE_REASONS, offSite, onSite, OFF_SITE_REASONS, DUE_REASONS, dueText, isOverdue, bringBackItems } from "./stock.js";
 // (automated tests can swap in a pretend stock app)
 const S = window.__STOCK_MOCK__ || realStock;
@@ -96,8 +98,9 @@ function home() {
   Object.keys(vals).forEach((k) => (vals[k] = ""));
   copies = 1;
   $("#hdrTitle").textContent = "Label Station";
-  if (pk.order) { const o = pk.order; pk.order = null; S.savePick(o.id, pk.picked, { pause: true }).catch(() => {}); }
-  if (mk.order) { const o = mk.order; mk.order = null; S.saveMake(o.id, [...mk.done], { pause: true }).catch(() => {}); }
+  // Anything that doesn't reach Payaz Stock is kept on this tablet and sent later
+  if (pk.order) { const o = pk.order; pk.order = null; savePickNow({ pause: true }, o).catch(() => {}).then(drawQueue); }
+  if (mk.order) { const o = mk.order; mk.order = null; saveMakeNow({ pause: true }, o).catch(() => {}).then(drawQueue); }
   show("home");
   refreshAlerts();
   refreshOrderCounts();
@@ -105,9 +108,22 @@ function home() {
 /* ---------- alerts on the home screen: stock to bring back on site, and overdue units ---------- */
 /** Make sure the stock list is loaded, and not older than this. If it can't be brought up to
  *  date, the one already here is kept. */
+let stockStale = false; // the stock list on screen couldn't be brought up to date
 async function freshStock(ms = 120000) {
-  if (!S.items.length) { await S.refresh(); return true; }
-  try { return await S.refreshIfOld(ms); } catch (e) { return false; }
+  try {
+    const changed = S.items.length ? await S.refreshIfOld(ms) : (await S.refresh(), true);
+    stockStale = false;
+    return changed;
+  } catch (e) { stockStale = true; if (!S.items.length) throw e; return false; }
+}
+/** What a scanned code is: { item, unit }, null if Payaz Stock has nothing with it, or
+ *  undefined if that couldn't be checked (and says so). */
+async function findCode(code) {
+  if (!S.items.length) {
+    try { await freshStock(); } catch (e) { overlay("The stock list hasn't loaded", `${friendlyError(e)} Then scan it again.`, true); return undefined; }
+  }
+  try { return await S.findItemOrSerial(code); }
+  catch (e) { overlay(`Couldn't check ${code}`, `${friendlyError(e)} Then scan it again.`, true); return undefined; }
 }
 let alerts = { bring: [], overdue: [], lost: [], lostDays: 3 }, alertsBusy = false;
 const lostCount = () => alerts.lost.reduce((n, o) => n + o.missing.reduce((a, m) => a + m.qty, 0), 0);
@@ -116,8 +132,8 @@ async function refreshAlerts() {
   alertsBusy = true;
   try {
     await freshStock(300000);
-    const [units, lost] = await Promise.all([S.offSiteUnits().catch(() => []), S.unaccounted().catch(() => null)]);
-    alerts = { ...alerts, bring: bringBackItems(S.items), overdue: units.filter((u) => isOverdue(u)) };
+    const [units, lost] = await Promise.all([S.offSiteUnits().catch(() => null), S.unaccounted().catch(() => null)]);
+    alerts = { ...alerts, bring: bringBackItems(S.items), ...(units ? { overdue: units.filter((u) => isOverdue(u)) } : {}) };
     if (lost) { alerts.lost = lost.orders || []; alerts.lostDays = lost.days || 3; }
   } catch (e) {} finally { alertsBusy = false; drawAlerts(); }
 }
@@ -140,18 +156,18 @@ function stockAlerts() {
    on an Order Label within a few working days (Payaz Stock still counts them as in stock).
    Managers clear each one: scan the serial that went with the order (it comes off stock on
    that order), or record it as back on the shelf. Everything is saved under their name. */
-const ls = { msg: null, scanFor: null, busy: false };
+const ls = { msg: null, scanFor: null, busy: false, state: "" }; // state: "" checking, "ok" or "failed"
 const lostStage = (o) => o.stage === "done" ? "label printed" : o.stage === "to_label" ? "made, label not printed" : o.stage === "to_make" ? "waiting to be made" : o.stage;
 function openLost() {
-  ls.scanFor = null;
+  ls.scanFor = null; ls.state = "";
   ls.msg = S.isManager ? ["info", "Tap a part to clear it.", "Scan the serial that went with the order, or record it as back on the shelf."]
     : ["info", "Only a manager can clear these.", "If you know where one went, tell a manager."];
   $("#hdrTitle").textContent = "Not accounted for"; show("lost"); poke();
   drawLost(); refreshLost();
 }
 async function refreshLost() {
-  try { const r = await S.unaccounted(); alerts.lost = r.orders || []; alerts.lostDays = r.days || 3; }
-  catch (e) { ls.msg = ["bad", "Couldn't check Payaz Stock.", friendlyError(e)]; }
+  try { const r = await S.unaccounted(); alerts.lost = r.orders || []; alerts.lostDays = r.days || 3; ls.state = "ok"; }
+  catch (e) { ls.state = "failed"; ls.msg = ["bad", "Couldn't check Payaz Stock.", friendlyError(e)]; }
   drawLost();
 }
 function drawLost() {
@@ -165,7 +181,7 @@ function drawLost() {
       `<div class="why">#${esc(o.number)} ${esc(o.customer || "")} · ${esc(lostStage(o))}</div><div class="nm">${esc(m.name)}</div>` +
       `<div class="how">Picked ${esc(shortDate(o.picked_at))} by ${esc(o.picked_by || "?")}${o.made_by ? ` · made by ${esc(o.made_by)}` : ""}${o.labelled_by ? ` · label by ${esc(o.labelled_by)}` : ""}</div></div>` +
       `<div class="o-qty">${m.qty}<small>missing</small></div></button>`;
-  }).join("") : `<div class="o-empty">Everything picked has been accounted for ✓</div>`;
+  }).join("") : `<div class="o-empty">${ls.state === "ok" ? "Everything picked has been accounted for ✓" : ls.state === "failed" ? "Couldn't check, so there may be some to look at. Tap Check again." : "Checking…"}</div>`;
   $("#lsList").querySelectorAll("[data-lo]").forEach((b) => (b.onclick = () => lostTap(alerts.lost[+b.dataset.lo], alerts.lost[+b.dataset.lo].missing[+b.dataset.lm])));
   $("#lsOther").style.display = alerts.bring.length || alerts.overdue.length ? "" : "none";
 }
@@ -244,6 +260,7 @@ function offerAnother(values, sub) {
 }
 function openMode(m) {
   mode = m; copies = 1; typing = false;
+  if (m !== "stock" && stockLinked()) freshStock(300000).catch(() => {}); // to know a product barcode from a serial number
   if (m === "order") { ou.qty = 1; ou.done = 0; ou.order = ""; }
   if (m === "custom") { vals.text = ""; vals.serial = ""; serialInfo.serial = null; }
   if (m === "order") syncLabels().then(() => { if (mode === "order" && $("#edit").classList.contains("on")) render(); }); // "already printed" covers every tablet
@@ -519,6 +536,44 @@ const isNetworkError = (e) => !navigator.onLine || NETWORK_CODES.includes(e && e
 function withTimeout(p, ms = 12000) {
   return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error("No answer from Payaz Stock"), { code: "timeout" })), ms))]);
 }
+// Orders being picked and made now (see "Orders" below): up here because the queue looks at them
+let pk = { order: null, rows: [], picked: [], base: [], seen: [], msg: null, saveTimer: null, saving: null, unsaved: false };
+let mk = { order: null, steps: [], done: [], base: [], msg: null, saveTimer: null, saving: null, unsaved: false };
+const openWork = (x) => { const o = x.kind === "pick" ? pk.order : mk.order; return !!o && o.id === x.id; };
+const unsavedWaiting = () => unsavedAll().filter((x) => !openWork(x));
+const waitingCount = () => queueLoad().length + unsavedWaiting().length;
+const workText = (x) => (x.kind === "pick" ? `${x.list.length} part${x.list.length === 1 ? "" : "s"} picked` : `${x.list.length} build step${x.list.length === 1 ? "" : "s"} ticked`);
+let unsavedBusy = false;
+/** Send the picking and build steps kept on this tablet, now that there may be internet. */
+async function sendUnsaved() {
+  if (unsavedBusy || !S.person || !navigator.onLine) return;
+  unsavedBusy = true;
+  try {
+    for (const x of unsavedAll()) {
+      const pick = x.kind === "pick";
+      if (openWork(x)) { // on screen now: its own save does it
+        if (pick ? pk.unsaved : mk.unsaved) await (pick ? savePickNow({}) : saveMakeNow({})).catch(() => {});
+        continue;
+      }
+      try {
+        const { order } = await withTimeout(pick ? S.startPick(x.id) : S.startMake(x.id), 20000);
+        if (openWork(x)) continue; // opened while that was being checked
+        if (!pick && order.stage === "to_label") { dropUnsaved(x.id); continue; } // already made
+        const theirs = (pick ? order.picked : order.steps_done) || [], mine = canSend(x, theirs);
+        await withTimeout(pick ? S.savePick(x.id, mine ? x.list : theirs, { pause: true }) : S.saveMake(x.id, mine ? x.list : theirs, { pause: true }), 20000);
+        if (mine) unsavedSent(x.id, x.kind, x.list);
+        else { dropUnsaved(x.id); queueNote(`Order ${x.number}: someone else has carried on with it since, so this tablet's own list (${workText(x)} without internet) wasn't used. Check the tray against the order.`); }
+      } catch (e) {
+        if (isNetworkError(e)) break; // still no internet: try again later
+        if (["busy", "held"].includes(e.code)) continue; // someone is on it now, or it's on hold: later
+        dropUnsaved(x.id);
+        queueNote(e.code === "moved" ? `Order ${x.number} had already moved on, so what this tablet kept for it (${workText(x)}) wasn't needed. Nothing to do if it was finished here; otherwise check the tray.`
+          : `Order ${x.number}: ${workText(x)} without internet couldn't be saved. ${friendlyError(e)}`);
+      }
+    }
+  } finally { unsavedBusy = false; drawQueue(); }
+}
+const sendWaiting = () => Promise.all([queueSend(), sendUnsaved()]);
 let queueBusy = false;
 async function queueSend() {
   if (queueBusy || !queueLoad().length || !navigator.onLine) return;
@@ -555,24 +610,24 @@ async function queueSend() {
 const queueNotes = [];
 function queueNote(t) { queueNotes.push(t); drawQueue(); }
 function drawQueue() {
-  const n = queueLoad().length, btn = $("#queueBtn");
+  const n = waitingCount(), btn = $("#queueBtn");
   btn.style.display = n || queueNotes.length ? "" : "none";
   btn.classList.toggle("bad", !n && queueNotes.length > 0);
   btn.textContent = n ? `\u23f3 ${n} waiting to send` : `\u26a0 ${queueNotes.length} to check`;
 }
 $("#queueBtn").onclick = async () => {
-  const q = queueLoad();
-  const list = q.map((x) => `${queueText(x)} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
+  const q = [...queueLoad(), ...unsavedWaiting()];
+  const list = q.map((x) => `${x.list ? `Order ${x.number}: ${workText(x)}` : queueText(x)} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
   overlay(q.length ? `${q.length} waiting to send to Payaz Stock` : "Sent, but check these",
     [...list, ...(q.length ? ["", "They'll be sent automatically when the internet is back. No need to print again."] : []), ...queueNotes].join("\n"),
-    !q.length, false, q.length ? { label: "Try now", run: () => queueSend() } : null);
+    !q.length, false, q.length ? { label: "Try now", run: () => sendWaiting() } : null);
   if (!q.length) queueNotes.length = 0;
   drawQueue();
 };
-window.addEventListener("online", () => queueSend());
-setInterval(queueSend, 30000);
-S.watch(() => queueSend());
-drawQueue(); setTimeout(queueSend, 3000);
+window.addEventListener("online", () => sendWaiting());
+setInterval(sendWaiting, 30000);
+S.watch(() => sendWaiting());
+drawQueue(); setTimeout(sendWaiting, 3000);
 
 // Put a scanned code in the right box.
 const boxFor = (code) => /^\d{10,20}$/.test(code) ? "sumup" : /[A-Z]/.test(code) && /\d/.test(code) && code.length >= 6 ? "tablet" : null;
@@ -584,6 +639,10 @@ function boxForUnit(u) {
 function acceptScan(code) {
   code = code.trim().replace(/[^\x20-\x7E]/g, "").slice(0, 40);
   if (!active || code.length < 2) return;
+  if (mode !== "stock") {
+    const product = S.findByCode && S.findByCode(code);
+    if (product) { overlay("That's the product barcode", `${code} is on every ${product.name || "box"}. Scan the barcode marked S/N or Serial.`, true); typing = false; poke(); render(); return; }
+  }
   if (mode === "stock") {
     vals.code = code;
     active = !vals.name ? "name" : !vals.location ? "location" : "code";
@@ -750,7 +809,7 @@ function connectError(e) {
   if (e && e.code === "location")
     return overlay("Location is off", msg, true, false, { label: "Open Location settings", run: () => printer.openLocationSettings() });
   overlay("Couldn't connect", msg + " If the printer didn't appear, try showing all Bluetooth devices.", true, false,
-    { label: "Show all Bluetooth devices", run: () => chooseFrom(true) });
+    { label: "Printer not in the list?", run: () => chooseFrom(true) });
 }
 async function chooseFrom(showAll) {
   overlay("Searching for printers…", "", false, true);
@@ -809,7 +868,32 @@ function whenText(ts) {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ts).setHours(0, 0, 0, 0)) / 86400000);
   return days === 0 ? `today at ${t}` : days === 1 ? `yesterday at ${t}` : `on ${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`;
 }
+/** Before an Order or Custom Label prints: is anything wrong with the units on it (a product
+ *  barcode, already sent, damaged, off site)? True if it's fine to print, or they say so. */
+async function unitsOk() {
+  const order = mode === "custom" ? vals.text.trim() || "Custom label" : vals.order;
+  const boxes = (mode === "custom" ? [["serial", "Product"]] : mode === "order" ? [["sumup", "Card reader"], ["tablet", "Tablet"]] : []).filter(([k]) => vals[k]);
+  if (!boxes.length) return true;
+  overlay("Checking\u2026", "", false, true);
+  const found = await Promise.all(boxes.map(async ([k, name]) => {
+    const serial = vals[k], product = S.findByCode ? S.findByCode(serial) : null;
+    // No answer: carry on, as labels must still print without internet
+    const unit = product || !stockLinked() || !navigator.onLine ? undefined : await withTimeout(S.lookupSerial(serial), 5000).catch(() => undefined);
+    return serialProblem({ serial, name, order, product, unit, statusText: unit && serialStatusText(unit) });
+  }));
+  hideOverlay();
+  const bad = found.filter(Boolean);
+  if (!bad.length) return true;
+  const text = bad.map((x) => x.text).join("\n");
+  if (bad.some((x) => x.stop)) { overlay("That isn't a serial number", text, true); return false; }
+  return new Promise((resolve) => {
+    const answer = (yes) => { $("#ovBtn").onclick = hideOverlay; hideOverlay(); resolve(yes); };
+    overlay("Check this before printing", `${text}\n\nNothing has printed yet.`, true, false, { label: "Print it anyway", closeLabel: "Don't print", run: () => { logEv("print_anyway", `${order ? `${order}: ` : ""}${text}`); answer(true); } });
+    $("#ovBtn").onclick = () => answer(false);
+  });
+}
 $("#printBtn").onclick = async () => {
+  if (!(await unitsOk())) return;
   // Printing by hand for an order that's still on the Orders list: say it will be cleared
   if (mode === "order" && vals.order.trim() && S.person && !ouDone()) {
     let live = null;
@@ -988,25 +1072,27 @@ async function lookUp(raw) {
   const linked = stockLinked();
   const [unit, hist, live] = await Promise.all([
     linked ? withTimeout(S.lookupSerial(code)).catch(() => undefined) : null,
-    linked ? withTimeout(S.serialHistory(code)).catch(() => []) : [],
-    linked && S.liveOrderByNumber ? withTimeout(S.liveOrderByNumber(code), 6000).catch(() => null) : null,
+    linked ? withTimeout(S.serialHistory(code)).catch(() => undefined) : [],
+    linked && S.liveOrderByNumber ? withTimeout(S.liveOrderByNumber(code), 12000).catch(() => undefined) : null,
   ]);
   if (seq !== lkSeq) return;
-  const labels = loadLog().filter((e) => [e.order, e.sumup, e.tablet].some((v) => String(v || "").trim().toUpperCase() === code)).sort((a, b) => b.ts.localeCompare(a.ts));
+  const missed = unit === undefined || hist === undefined || live === undefined;
+  const log = loadLog(), starts = warrantyStarts(log);
+  const labels = log.filter((e) => [e.order, e.sumup, e.tablet].some((v) => String(v || "").trim().toUpperCase() === code)).sort((a, b) => b.ts.localeCompare(a.ts));
   if (unit) {
     const u = unit, st = unitState(u);
     const sentLabel = u.status === "dispatched" ? labels.find((e) => (e.sumup === code || e.tablet === code) && !e.cancelled && e.kind !== "custom") : null;
-    const w = u.status === "dispatched" ? warrantyFrom(sentLabel ? sentLabel.ts : u.dispatched_at) : null;
+    const w = u.status === "dispatched" ? warrantyFrom(sentLabel ? starts[sentLabel.id] : u.dispatched_at) : null;
     cards.push(`<div class="lk-card"><h3>${esc(u.item_name || "Unknown product")} <span style="font-weight:600;color:var(--muted)">${esc(u.serial_number || code)}</span></h3>
       <div class="st ${st.tone}">${esc(st.text)}</div>
       ${u.status === "dispatched" ? `<div class="ln">Sent on <b>${esc(u.order_number || "?")}</b> ${esc(shortDate(u.dispatched_at))}${u.dispatched_by_name ? ` by ${esc(u.dispatched_by_name)}` : ""}</div>` : ""}
       ${w ? `<div class="ln">Warranty until <b>${esc(w.text)}</b>${w.expired ? ' <span style="color:#b3263a;font-weight:700">(expired)</span>' : ""}</div>` : ""}
       ${u.received_at && u.received_mode !== "not_booked_in" ? `<div class="ln">Booked in ${esc(shortDate(u.received_at))}${u.received_by_name ? ` by ${esc(u.received_by_name)}` : ""}</div>` : ""}
-      ${hist.length ? `<div class="lk-hist">${hist.slice(0, 20).map((h) => `<div><b>${esc(longDate(h.timestamp))}</b> · ${esc(EVENT_TEXT[h.type] || h.type)}${h.order_number ? ` (${esc(h.order_number)})` : ""}${h.note && h.type !== "dispatched" ? `: ${esc(h.note)}` : ""}${h.user_name ? ` · ${esc(h.user_name)}` : ""}</div>`).join("")}</div>` : ""}
+      ${hist && hist.length ? `<div class="lk-hist">${hist.slice(0, 20).map((h) => `<div><b>${esc(longDate(h.timestamp))}</b> · ${esc(EVENT_TEXT[h.type] || h.type)}${h.order_number ? ` (${esc(h.order_number)})` : ""}${h.note && h.type !== "dispatched" ? `: ${esc(h.note)}` : ""}${h.user_name ? ` · ${esc(h.user_name)}` : ""}</div>`).join("")}</div>` : ""}
       ${u.status === "dispatched" ? `<div><button class="chip" id="lkRet">Book this in as a return</button></div>` : ""}</div>`);
   }
   labels.slice(0, 10).forEach((e) => {
-    const r = logRow(e);
+    const r = logRow(e, starts[e.id]);
     cards.push(`<div class="lk-card"><h3>${r.custom ? "Custom label" : "Order label"}: ${esc(r.order || "-")}</h3>
       <div class="ln">Printed ${esc(r.date)}${r.by ? ` by ${esc(r.by)}` : ""}${r.device ? ` (${esc(r.device)})` : ""}</div>
       <div class="ln">Card reader <b>${esc(r.sumup || "-")}</b> · Tablet <b>${esc(r.tablet || "-")}</b></div>
@@ -1015,7 +1101,8 @@ async function lookUp(raw) {
   if (live) cards.push(`<div class="lk-card"><h3>Website order ${esc(live.number)}</h3><div class="st info">On the Orders list: ${live.on_hold ? "On hold" : live.stage === "to_make" ? "To make" : "To pick"}</div>${live.customer ? `<div class="ln">${esc(live.customer)}</div>` : ""}</div>`);
   const item = S.findByCode && S.items && S.items.length ? S.findByCode(code) : null;
   if (item) cards.push(`<div class="lk-card"><h3>${esc(item.name)}</h3><div class="ln">Stock item · <b>${onSite(item)}</b> on site${offSite(item) ? `, ${offSite(item)} off site` : ""}${item.location ? ` · ${esc(item.location)}` : ""}</div></div>`);
-  if (!cards.length) cards.push(`<div class="lk-card"><h3>Nothing found for ${esc(code)}</h3><div class="ln">${linked ? (unit === undefined ? "Couldn't reach Payaz Stock. Check the internet and try again." : "It isn't booked in, and no label on this tablet's Log has it.") : "Not signed in to Payaz Stock: only this tablet's Log was searched."}</div></div>`);
+  if (!cards.length) cards.push(`<div class="lk-card"><h3>Nothing found for ${esc(code)}</h3><div class="ln">${linked ? (missed ? "Couldn't reach Payaz Stock, so it may still be there. Check the internet and try again." : "It isn't booked in, and no label on this tablet's Log has it.") : "Not signed in to Payaz Stock: only this tablet's Log was searched."}</div></div>`);
+  else if (missed) cards.unshift(`<div class="lk-card"><div class="st warn">Some of this couldn't be checked</div><div class="ln">Payaz Stock didn't answer everything, so there may be more. Check the internet and look it up again.</div></div>`);
   $("#lkOut").innerHTML = cards.join("");
   const rb = $("#lkRet"); if (rb) rb.onclick = () => { openReturns(); retScan(code); };
 }
@@ -1037,12 +1124,18 @@ function warrantyFrom(iso) {
    Back in stock (+1) with the reason, or on to the Damage box if it's faulty. Prints a
    RETURNED label (or the damage box label). Any staff member can book a return. */
 const RET_REASONS = [["faulty", "Faulty"], ["unwanted", "Unwanted / changed mind"], ["loan", "End of loan / hire"], ["swap", "Swapped for another unit"], ["other", "Other"]];
+let rtLast = null; // the last return's label, in case it didn't print: { kind, values, serial }
+async function printReturnLabel() {
+  if (!rtLast) return;
+  if (await doPrint(rtLast.kind, rtLast.values, 1)) { rtLast.printed = true; drawRet(); hideOverlaySoon(1200); }
+}
 let rt = { serial: "", unit: null, reason: "", dest: "stock", busy: false, msg: "" };
 function openReturns() {
   rt = { serial: "", unit: null, reason: "", dest: "stock", busy: false, msg: "" }; serialTyped = "";
   $("#hdrTitle").textContent = "Returns"; show("ret"); poke(); drawRet();
 }
 $("#goRet").onclick = openReturns;
+$("#rtAgain").onclick = printReturnLabel;
 $("#rtBtn").onclick = () => { searchTarget = "ret"; serialTyped = ""; drawTyper(); $("#typer").classList.add("on"); };
 $("#rtCam").onclick = () => scanWithCamera((c) => retScan(c.trim()));
 async function retScan(raw) {
@@ -1076,6 +1169,8 @@ function drawRet() {
   $("#rtNote").innerHTML = problem ? `<span style="color:#b3263a;font-weight:700">${esc(problem)}</span>`
     : !rt.reason ? "Choose why it has come back."
     : rt.dest === "damage" ? "It goes back on the books, then straight into the Damage box. The damage box label prints." : "It goes back into stock. A RETURNED label prints to stick on it.";
+  $("#rtAgain").style.display = rtLast ? "" : "none";
+  if (rtLast) $("#rtAgain").textContent = rtLast.printed ? `Print ${rtLast.serial}'s label again` : `\u26a0 Print ${rtLast.serial}'s label (it didn't print)`;
   $("#rtGo").disabled = !!problem || !rt.reason || rt.busy;
   const reasonText = (RET_REASONS.find(([k]) => k === rt.reason) || [, ""])[1];
   $("#rtPreview").replaceChildren(rt.serial && !problem && rt.reason && rt.dest === "stock" ? makeLabel("returned", { reason: reasonText, serial: rt.serial }).canvas : document.createElement("div"));
@@ -1098,9 +1193,11 @@ $("#rtGo").onclick = async () => {
         catch (e) { dmgErr = `It's back in stock, but couldn't go into the Damage box: ${friendlyError(e)}. Use Damage to log it.`; }
       }
     }
-    const printed = log ? await doPrint("damage", dmgLabelValues(log), 1) : await doPrint("returned", { reason: reasonText, serial }, 1);
+    rtLast = { kind: log ? "damage" : "returned", values: log ? dmgLabelValues(log) : { reason: reasonText, serial }, serial, printed: false };
+    const printed = rtLast.printed = await doPrint(rtLast.kind, rtLast.values, 1);
     const done = log ? `${u.item_name || serial} ${serial} booked back and put in the Damage box (${log.ref_code}).` : `${u.item_name || serial} ${serial} is back in stock${r.newQty !== null && r.newQty !== undefined ? ` (now ${r.newQty})` : ""}.`;
-    if (dmgErr || !printed) overlay("Return booked, but check this", [done, dmgErr, printed ? "" : "The label didn't print: try printing it again from Stock Label or Damage."].filter(Boolean).join("\n"), true);
+    if (dmgErr || !printed) overlay("Return booked, but check this", [done, dmgErr, printed ? "" : "Its label didn't print. Check the printer, then print it again (here, or later from Returns)."].filter(Boolean).join("\n"), true, false,
+      printed ? null : { label: "Print the label again", closeLabel: "Later", run: printReturnLabel });
     else { overlay("Return booked ✓", done, false, true); setTimeout(() => { hideOverlay(); openReturns(); }, 2200); }
   } catch (e) {
     overlay("Couldn't book the return", isNetworkError(e) ? "No answer from Payaz Stock. Check the internet and try again." : friendlyError(e), true);
@@ -1149,7 +1246,7 @@ async function runChecks() {
   const problems = [
     !printer.connected && "printer", tc.net === "bad" && "internet",
     tc.stock && !["ok", "nonet"].includes(tc.stock.s) && "stock",
-    queueLoad().length && "queue", APP_VERSION && updateReady() && "version",
+    waitingCount() && "queue", APP_VERSION && updateReady() && "version",
   ].filter(Boolean);
   logEv("tablet_check", problems.length ? `Not working: ${problems.join(", ")}` : "All good", { problems });
 }
@@ -1167,8 +1264,8 @@ function drawCheck() {
       "Switch the printer on (hold its power button until the light comes on). Charge it if the light is red or it won't switch on.",
       "Tap Connect printer here and choose the printer: its name starts with T0.",
       "If it isn't in the list: open Android Settings \u2192 Bluetooth. If the printer is listed there, tap \u2699 next to it and Forget it (the app connects to it by itself), then try again.",
-      "Still nothing? Switch the printer off and on, then tap Show all Bluetooth devices.",
-    ], [{ id: "tcConnect", label: "Connect printer", run: () => chooseFrom(false) }, { id: "tcAll", label: "Show all Bluetooth devices", run: () => chooseFrom(true) }]);
+      "Still nothing? Switch the printer off and on, then tap Printer not in the list?",
+    ], [{ id: "tcConnect", label: "Connect printer", run: () => chooseFrom(false) }, { id: "tcAll", label: "Printer not in the list?", run: () => chooseFrom(true) }]);
   }
   // 2. Scanner
   if (tc.scan) row("ok", "Barcode scanner", `\u2713 Working: read ${tc.scan}${tc.scanVia === "camera" ? " (with the camera)" : ""}`);
@@ -1207,9 +1304,9 @@ function drawCheck() {
     "Still failing? Tap Switch, sign out, and sign in again with your PIN. If it asks for a password, sign in with your Payaz Stock email and password.",
   ]);
   // 5. Waiting to send
-  const q = queueLoad().length;
+  const q = waitingCount();
   if (q) row("warn", "Waiting to send", `${q} record${q === 1 ? "" : "s"} waiting to go to Payaz Stock`, ["They send by themselves when the internet is back. Tap Send now to try straight away."],
-    [{ id: "tcSend", label: "Send now", run: async () => { await queueSend(); drawCheck(); } }]);
+    [{ id: "tcSend", label: "Send now", run: async () => { await sendWaiting(); drawCheck(); } }]);
   else row("ok", "Waiting to send", "\u2713 Nothing waiting: everything is in Payaz Stock");
   // 6. App version
   if (!APP_VERSION) row("ok", "App version", "Test copy (no version number)");
@@ -1329,18 +1426,17 @@ async function openStock(view = stockView) {
   show("stock"); poke();
   const signedIn = S.user && S.isStaff;
   if (!signedIn) { showWho(); return; }
-  $("#stockSignin").style.display = "none";
   const showTake = signedIn && view === "take" && !pickForTake;
   $("#takeMain").style.display = showTake ? "flex" : "none";
   $("#stockMain").style.display = signedIn && !showTake ? "flex" : "none";
   $("#stCustom").style.display = pickForTake ? "none" : "";
-  $("#stCustom2").style.display = view === "labels" ? "" : "none";
   if (!signedIn) return;
   $("#stWho").textContent = `Signed in as ${S.userName}`;
   if (!S.items.length) await refreshStock();
   else {
     drawStock();
     freshStock().then((changed) => {
+      if (stockStale) drawStock();
       if (!changed || !$("#stock").classList.contains("on")) return;
       drawStock();
       if (!takeItem && ["take", "add", "remove"].includes(takeMode)) drawTake();
@@ -1350,8 +1446,8 @@ async function openStock(view = stockView) {
 }
 async function refreshStock() {
   overlay("Loading stock…", "", false, true);
-  try { await S.refresh(); hideOverlay(); }
-  catch (e) { overlay("Couldn't load stock", friendlyError(e), true); }
+  try { await S.refresh(); stockStale = false; hideOverlay(); }
+  catch (e) { stockStale = true; overlay("Couldn't load stock", friendlyError(e), true); }
   drawStock();
 }
 function setStockSearch(v) { stockSearch = v.slice(0, 40); drawStock(); poke(); }
@@ -1365,10 +1461,11 @@ function drawStock() {
   $("#stSearchText").innerHTML = stockSearch ? `<b>${esc(stockSearch)}</b>` : '<span class="ph">Scan an item, or tap to search name, SKU or location</span>';
   $("#stClear").style.display = stockSearch ? "" : "none";
   $("#stCount").textContent = stockSearch ? `${rows.length} of ${S.items.length} items` : `${S.items.length} items`;
+  if (stockStale && S.items.length) $("#stCount").textContent += " \u00b7 \u26a0 couldn't update, so figures may be old";
   $("#stBody").innerHTML = shown.map((i) => `<tr class="row stockrow" data-id="${esc(i.id)}"><td>${esc(i.name || "-")}<small>${esc(i.category || "")}${i.is_discontinued ? " · discontinued" : ""}</small></td>` +
     `<td>${esc(S.labelCode(i))}</td><td>${esc(i.location || "-")}</td><td>${i.quantity_on_hand ?? "-"}</td></tr>`).join("");
   $("#stEmpty").textContent = rows.length ? (rows.length > shown.length ? `Showing the first ${shown.length}. Search to narrow it down.` : "")
-    : S.items.length ? "Nothing matches that search." : "No items in the stock app yet. Tap + New item.";
+    : S.items.length ? "Nothing matches that search." : stockStale ? "Couldn't load the stock list. Check the internet, then tap \u21bb." : "No items in the stock app yet. Tap + New item.";
   $("#stBody").querySelectorAll("tr").forEach((tr) => (tr.onclick = () => {
     const item = S.items.find((i) => i.id === tr.dataset.id);
     if (pickForTake) { pickForTake = false; stockSearch = ""; openStock("take"); takeFound(item, false); }
@@ -1379,7 +1476,8 @@ function drawStock() {
 async function stockScan(code) {
   if (!code) return;
   // Barcode / SKU, or the product a booked-in serial number belongs to
-  const found = await S.findItemOrSerial(code);
+  const found = await findCode(code);
+  if (found === undefined) return;
   if (found) {
     stockSearch = ""; drawStock();
     if (pickForTake) { pickForTake = false; openStock("take"); takeFound(found.item, true); return; }
@@ -1422,27 +1520,12 @@ $("#shPrint").onclick = async () => {
 $("#shEdit").onclick = () => { const item = sheetItem; closeSheet(); openEditItem(item); };
 
 // Sign in / out
-$("#stSignInBtn").onclick = async () => {
-  const email = $("#stEmail").value, pass = $("#stPass").value;
-  if (!email || !pass) { overlay("Enter your email and password", "", true); return; }
-  overlay("Signing in…", "", false, true);
-  try { await S.signIn(email, pass); $("#stPass").value = ""; hideOverlay(); openStock(); }
-  catch (e) { overlay("Couldn't sign in", friendlyError(e), true); }
-};
-$("#stPass").onkeydown = (e) => { if (e.key === "Enter") $("#stSignInBtn").click(); };
-$("#stForgot").onclick = async () => {
-  const email = $("#stEmail").value.trim();
-  if (!email) { overlay("Type your email first", "Then tap this again and we'll email you a link to set a password.", true); return; }
-  try { await S.resetPassword(email); overlay("Check your email", `If ${email} has a Payaz Stock login, a link to set a password is on its way.`); }
-  catch (e) { overlay("Couldn't send the email", friendlyError(e), true); }
-};
 $("#stSignOut").onclick = () => lockNow();
 $("#stRefresh").onclick = refreshStock;
 $("#stClear").onclick = () => setStockSearch("");
 $("#stSearchBtn").onclick = () => { searchTarget = "stock"; drawTyper(); $("#typer").classList.add("on"); };
 $("#stNew").onclick = () => openNewItem({});
 $("#stCustom").onclick = () => openMode("stock");
-$("#stCustom2").onclick = () => openMode("stock");
 
 /* ---------- spot check: a small blind count (Payaz Stock's spot checks) ---------- */
 // The counter is never shown what the system expects. A count that doesn't match is
@@ -1459,7 +1542,7 @@ const spotItem = (id) => S.items.find((i) => i.id === id) || { id, name: "(item 
 
 async function refreshSpotDue() {
   if (!(S.user && S.isStaff && S.spotStatus)) { $("#spotBtn").style.display = "none"; return; }
-  try { spot.status = await S.spotStatus(); } catch (e) { spot.status = null; }
+  try { spot.status = await S.spotStatus(); spot.unknown = false; } catch (e) { spot.status = null; spot.unknown = true; }
   $("#spotBtn").style.display = spot.status && spot.status.due ? "" : "none";
   $("#spotBtn").textContent = spot.status && spot.status.open && spot.status.open.status !== "requested" ? "Finish the spot check" : "Spot check due";
 }
@@ -1570,7 +1653,7 @@ function drawSpot(card) {
     card.innerHTML = `<h2>Spot check</h2>
       <div class="meta" style="line-height:1.5">A quick count of about ${S.SPOT.items} items picked at random, including some tablets and card readers.
       You won't be shown how many there should be: just count what's there. If a count doesn't match, you'll be asked to count it again.</div>
-      <div class="bookmsg ${st && st.due ? "bad" : ""}">${open ? (open.status === "requested" ? `Requested by ${esc(open.requested_by_name || "a manager")}.` : `Started by ${esc(open.started_by_name || "")}: carry on where it was left.`) : st && st.due ? "A spot check is due (1st and 15th of the month)." : "Not due yet: you can still do one."}</div>
+      <div class="bookmsg ${st && st.due ? "bad" : ""}">${open ? (open.status === "requested" ? `Requested by ${esc(open.requested_by_name || "a manager")}.` : `Started by ${esc(open.started_by_name || "")}: carry on where it was left.`) : st && st.due ? "A spot check is due (1st and 15th of the month)." : spot.unknown ? "Couldn't check whether one is due (no answer from Payaz Stock)." : "Not due yet: you can still do one."}</div>
       <div class="takebtns"><button class="print" id="spStart">${open && open.status !== "requested" ? "CARRY ON" : "START SPOT CHECK"}</button></div>`;
     $("#spStart").onclick = spotStart;
     return;
@@ -1870,15 +1953,19 @@ function bookNote(tone, html, sessionName, sessionWhat, undoSerial) {
     undo: undoSerial ? { kind: "serial", serial: undoSerial, at: Date.now() } : null });
   drawTake(); poke();
 }
-function bookScan(code) {
+function bookScan(code, typed = false) {
   code = (code || "").trim();
   if (!code) return;
   const product = S.findByCode(code);
+  if (!bookItem && !S.items.length) { overlay("The stock list hasn't loaded", "Check the internet, then scan it again.", true); freshStock().catch(() => {}); return; }
   if (!bookItem) { if (product) bookStart(product); else overlay("Not in the stock app", `Nothing has the code ${code}. Scan the product barcode first, then the serial numbers.`, true); return; }
   if (product) {
     if (product.id === bookItem.id) bookNote("bad", `<b>${esc(code)}</b> is the product barcode, not a serial number. Scan the barcode marked S/N or Serial.`);
     else bookStart(product);
     return;
+  }
+  if (!typed && looksLikeProductBarcode(code)) {
+    bookNote("bad", `<b>${esc(code)}</b> looks like a product barcode, so it wasn't booked in. Scan the barcode marked S/N or Serial. If this really is the serial number, tap Type it.`); return;
   }
   const serial = S.normaliseSerial(code), item = bookItem, mode = bookMode, ref = mode === "delivery" ? bookRef.trim() : "";
   bookNote("", `Saving <b>${esc(serial)}</b>…`);
@@ -1912,7 +1999,8 @@ const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return
 const offReady = () => off.dir === "on" || (!!off.reason && !!(off.takenBy || "").trim());
 const offDate = (iso) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
 function offLoadUnits() {
-  S.offSiteUnits().then((u) => { off.units = u; if (takeMode === "offsite" && $("#takeMain").style.display !== "none") drawTake(); }).catch(() => {});
+  S.offSiteUnits().then((u) => { off.units = u; off.unitsState = "ok"; }).catch(() => { off.unitsState = "failed"; })
+    .then(() => { if (takeMode === "offsite" && $("#takeMain").style.display !== "none") drawTake(); });
 }
 function offStart(item) {
   if (item.tracking_type === "serial") { off.msg = { tone: "", text: `${esc(item.name)} is tracked by serial number: scan the serial number on each unit.` }; drawTake(); return; }
@@ -1957,7 +2045,7 @@ async function offSave() {
 }
 function drawOffSite(card) {
   if (off.takenBy === null) off.takenBy = S.userName || "";
-  if (off.units === null) { off.units = []; offLoadUnits(); }
+  if (off.units === null) { off.units = []; off.unitsState = ""; offLoadUnits(); }
   const offItems = S.items.filter((i) => offSite(i) > 0 && i.tracking_type !== "serial").sort((a, b) => (a.name || "").localeCompare(b.name || ""));
   const it = off.item && (S.items.find((i) => i.id === off.item.id) || off.item);
   const max = it ? (off.dir === "off" ? onSite(it) : offSite(it)) : 0;
@@ -1979,11 +2067,13 @@ function drawOffSite(card) {
     ${!ready ? `<div class="bookmsg bad">Choose why it's going off site, and who is taking it, before scanning.</div>` : off.msg ? `<div class="bookmsg ${off.msg.tone}">${off.msg.text}</div>` : ""}
     <div class="offlist"><div class="offlisthead">OFF SITE NOW</div>
       ${off.units.length || offItems.length ? `<table>${off.units.map((u) => `<tr><td><b>${esc(u.serial_number)}</b><br><small>${esc(u.item_name || "")}</small></td><td>${esc(OFF_SITE_REASONS[u.off_site_reason] || "Off site")}${u.off_site_place ? `<br><small>${esc(u.off_site_place)}</small>` : ""}</td><td>${esc(u.off_site_taken_by || u.off_site_by_name || "")}</td><td>${esc(offDate(u.off_site_at))}${u.off_site_due ? `<br><small class="${isOverdue(u) ? "overdue" : ""}">${isOverdue(u) ? "OVERDUE \u00b7 " : ""}due ${esc(dueText(u.off_site_due))}</small>` : ""}</td></tr>`).join("")}
-        ${offItems.map((i) => `<tr><td><b>${esc(i.name)}</b><br><small>by quantity</small></td><td colspan="3"><b>${offSite(i)}</b> off site</td></tr>`).join("")}</table>` : `<div style="padding:6px 0">Nothing is off site.</div>`}</div>`;
+        ${offItems.map((i) => `<tr><td><b>${esc(i.name)}</b><br><small>by quantity</small></td><td colspan="3"><b>${offSite(i)}</b> off site</td></tr>`).join("")}</table>` : off.unitsState === "ok" ? `<div style="padding:6px 0">Nothing is off site.</div>` : ""}
+      ${off.unitsState === "failed" ? `<div style="padding:6px 0;color:#b3263a;font-weight:700">Couldn't load the tablets and card readers that are off site. <button class="chip" id="offRetry">Try again</button></div>` : off.unitsState ? "" : `<div style="padding:6px 0">Loading\u2026</div>`}</div>`;
   card.querySelectorAll("#offDir button").forEach((b) => (b.onclick = () => { off.dir = b.dataset.v; off.msg = null; drawTake(); poke(); }));
   card.querySelectorAll("#offWhy button").forEach((b) => (b.onclick = () => { off.reason = b.dataset.v; off.msg = null; drawTake(); poke(); }));
   card.querySelectorAll("#offDue [data-due]").forEach((b) => (b.onclick = () => { off.due = b.dataset.due; drawTake(); poke(); }));
   if ($("#offDueDate")) $("#offDueDate").onchange = (e) => { off.due = e.target.value || ""; drawTake(); poke(); };
+  if ($("#offRetry")) $("#offRetry").onclick = () => { off.unitsState = ""; drawTake(); offLoadUnits(); };
   if ($("#offTaken")) $("#offTaken").onclick = () => { searchTarget = "offtaken"; drawTyper(); $("#typer").classList.add("on"); };
   if ($("#offPlace")) $("#offPlace").onclick = () => { searchTarget = "offplace"; drawTyper(); $("#typer").classList.add("on"); };
   if ($("#offCam")) $("#offCam").onclick = () => scanWithCamera((c) => offScan(c.trim()));
@@ -2012,7 +2102,8 @@ async function dmgScan(code) {
   code = (code || "").trim();
   if (!code || dmg.busy) return;
   const needSerial = dmg.item && !dmg.saved && dmg.item.tracking_type === "serial";
-  const found = await S.findItemOrSerial(code);
+  const found = await findCode(code);
+  if (found === undefined) return;
   if (found && found.unit) { dmgStart(found.item, found.unit); return; }
   if (found && found.item) {
     if (needSerial && found.item.id === dmg.item.id) { dmg.msg = { tone: "bad", text: `<b>${esc(code)}</b> is the product barcode. Scan the serial number (marked S/N or Serial).` }; drawTake(); return; }
@@ -2110,7 +2201,8 @@ async function takeScanOne({ code, mode, during }) {
   if (takeSaving) { await takeSaving.done; await new Promise((r) => setTimeout(r)); } // a save has just finished: let its screen change happen first
   const onScreen = $("#stock").classList.contains("on") && $("#takeMain").style.display !== "none";
   if (!onScreen || takeMode !== mode) return false;
-  const found = await S.findItemOrSerial(code);
+  const found = await findCode(code);
+  if (found === undefined) return false;
   const item = found && found.item;
   if (!item) {
     overlay("Not in the stock app", `Nothing has the code ${code}.`, false, false, { label: "Add it as a new item", run: () => openNewItem({ barcode: code }) });
@@ -2175,6 +2267,7 @@ $("#takeNew").onclick = () => openNewItem({});
 async function leaveToHome() { if (takeItem && !(await takeSave(true))) return; pickForTake = false; home(); }
 
 // New item form
+let niNewId = ""; // the new item's id: the same one if its save has to be tried again
 let niTracking = "quantity", niPrintAfter = true, niEditId = null, niPhoto = "";
 const NEW_OPT = "__new__";
 function fillSelect(sel, options, current) {
@@ -2186,6 +2279,7 @@ function openEditItem(item) { openItemForm(item, {}); }
 // One form for adding a new item and for editing an existing one.
 function openItemForm(item, prefill) {
   niEditId = item ? item.id : null;
+  niNewId = "itm_" + Math.random().toString(36).slice(2, 11);
   $("#hdrTitle").textContent = item ? "Edit stock item" : "New stock item"; show("newitem"); poke();
   document.querySelectorAll("#newitem .newonly").forEach((el) => (el.style.display = item ? "none" : ""));
   $("#niSave").textContent = item ? "SAVE CHANGES" : "SAVE TO STOCK";
@@ -2283,7 +2377,7 @@ $("#niSave").onclick = async () => {
   overlay(niEditId ? "Saving changes to Payaz Stock…" : "Saving to Payaz Stock…", "", false, true);
   let item;
   if (niEditId) {
-    try { item = await S.updateItem(niEditId, input); }
+    try { item = await withTimeout(S.updateItem(niEditId, input), 20000); }
     catch (e) { overlay("Couldn't save", friendlyError(e), true); return; }
     if (niPrintAfter) {
       if (await doPrint("stock", stockLabelValues(item), 1)) overlay("Saved and printed \u2713", `${item.name} is updated in the stock app.`, false, true);
@@ -2292,8 +2386,8 @@ $("#niSave").onclick = async () => {
     setTimeout(() => { hideOverlay(); stockSearch = ""; openStock(); }, 1400);
     return;
   }
-  try { item = await S.addItem(input); }
-  catch (e) { overlay("Couldn't save", friendlyError(e), true); return; }
+  try { item = await withTimeout(S.addItem({ ...input, id: niNewId }), 20000); }
+  catch (e) { overlay("Not saved yet", `${friendlyError(e)}${isNetworkError(e) ? "\n\nWhat you typed is still here. Tap Save again when the internet is back: it won't be added twice." : ""}`, true); return; }
   takeSession.unshift({ name: item.name, what: `New item added (${item.quantity_on_hand} in stock)`, time: hhmm() });
   if (niPrintAfter) {
     if (await doPrint("stock", stockLabelValues(item), 1)) overlay("Saved and printed \u2713", `${item.name} is in the stock app.`, false, true);
@@ -2350,9 +2444,9 @@ $("#tabletNameBtn").onclick = () => { searchTarget = "tabletname"; drawTyper(); 
 /* ---------- the shared Log: every tablet's Order Labels, kept in Payaz Stock ---------- */
 // Labels printed here are uploaded straight away (or when the internet is back), and
 // the Log is refreshed from Payaz Stock, so both tablets show the same list.
-let labelsBusy = null;
+let labelsBusy = null, logStale = false; // logStale: the other tablets' labels couldn't be fetched
 function syncLabels() {
-  if (!S.person || !navigator.onLine) return Promise.resolve(false);
+  if (!S.person || !navigator.onLine) { logStale = true; return Promise.resolve(false); }
   if (labelsBusy) return labelsBusy;
   labelsBusy = (async () => {
     try {
@@ -2362,8 +2456,9 @@ function syncLabels() {
       }
       if (done.length) markLogSynced(done);
       mergeRemoteLog(await S.loadLabels());
+      logStale = false;
       return true;
-    } catch (x) { return false; } finally { labelsBusy = null; }
+    } catch (x) { logStale = true; return false; } finally { labelsBusy = null; }
   })();
   return labelsBusy;
 }
@@ -2377,14 +2472,16 @@ function drawLog() {
   $("#searchText").innerHTML = search ? `<b>${esc(search)}</b>` : '<span class="ph">Scan or tap to search (order, reader or tablet)</span>';
   $("#clearSearch").style.display = search ? "" : "none";
   $("#logCount").textContent = q ? `${rows.length} of ${all.length} labels` : `${all.length} label${all.length === 1 ? "" : "s"} printed`;
+  if (logStale) $("#logCount").textContent += " \u00b7 \u26a0 Couldn't reach Payaz Stock: labels from other tablets may be missing";
+  const starts = warrantyStarts(all);
   $("#logBody").innerHTML = rows.map((e) => {
-    const r = logRow(e);
+    const r = logRow(e, starts[e.id]);
     return `<tr class="row${r.cancelled ? " cancelled" : ""}" data-id="${esc(e.id)}"><td>${esc(r.order || "-")}${r.custom ? '<small class="logby">Custom label</small>' : ""}</td><td>${r.date}${r.by || r.device ? `<small class="logby">${esc([r.by, r.device].filter(Boolean).join(" \u00b7 "))}${e.synced ? "" : " \u00b7 not uploaded yet"}</small>` : ""}</td><td>${esc(r.sumup || "-")}</td>` +
       `<td>${esc(r.tablet || "-")}</td>` + (r.cancelled ? `<td class="exp">Cancelled ${esc(r.cancelled)}</td></tr>` : r.custom ? `<td>Custom label</td></tr>` : `<td class="${r.expired ? "exp" : ""}">${r.warranty}${r.expired ? " (expired)" : ""}</td></tr>`);
   }).join("");
-  $("#logEmpty").textContent = rows.length ? "" : all.length ? "Nothing matches that search." : "No labels printed yet. Order labels appear here when you print them.";
+  $("#logEmpty").textContent = rows.length ? "" : all.length ? "Nothing matches that search." : logStale ? "The Log couldn't be loaded. Check the internet." : "No labels printed yet. Order labels appear here when you print them.";
   $("#logBody").querySelectorAll("tr").forEach((tr) => (tr.onclick = () => {
-    const e = all.find((x) => x.id === tr.dataset.id), r = logRow(e);
+    const e = all.find((x) => x.id === tr.dataset.id), r = logRow(e, starts[e.id]);
     const what = r.custom ? "Custom label" : "Order";
     // Deleting takes it off every tablet's Log, so managers only (e.g. a test print)
     const del = S.isManager ? { label: "Delete this entry", run: () => overlay(`Delete order ${r.order || ""} from the Log?`, "It goes from the Log on every tablet. To undo an order and put its units back in stock, use Cancel order instead.", false, false,
@@ -2438,12 +2535,11 @@ async function cancelOrder(e) {
   queueSave(queueLoad().filter((y) => String(y.order) !== String(e.order)));
   if (!failed) {
     // The shared Log: mark it cancelled for every tablet
-    try { if (!e.synced) { await S.saveLabel(e); markLogSynced([e.id]); } await S.cancelLabel(e.id); }
-    catch (x) { problems.push(`The Log on other tablets wasn't updated: ${friendlyError(x)}. Try again.`); }
-    cancelLogEntry(e.id, S.userName);
+    try { if (!e.synced) { await S.saveLabel(e); markLogSynced([e.id]); } await S.cancelLabel(e.id); cancelLogEntry(e.id, S.userName); }
+    catch (x) { failed = true; problems.push(`The Log still shows it as not cancelled: ${friendlyError(x)} Tap Cancel order again.`); }
   }
   drawLog();
-  overlay(problems.length ? `${nm}: check this` : `${nm} cancelled \u2713`, [...done, ...problems].join("\n") || "Marked cancelled in the Log.", problems.length > 0);
+  overlay(failed ? `${nm} isn't fully cancelled` : problems.length ? `${nm}: check this` : `${nm} cancelled \u2713`, [...done, ...problems].join("\n") || "Marked cancelled in the Log.", problems.length > 0);
 }
 $("#clearSearch").onclick = () => setSearch("");
 $("#exportBtn").onclick = async () => {
@@ -2479,7 +2575,7 @@ onKey($("#typerKbd"), (b) => {
     $("#typer").classList.remove("on");
     if (searchTarget === "look" && serialTyped.trim()) lookUp(serialTyped.trim());
     if (searchTarget === "ret" && serialTyped.trim()) retScan(serialTyped.trim());
-    if (searchTarget === "serial" && serialTyped.trim()) bookScan(serialTyped);
+    if (searchTarget === "serial" && serialTyped.trim()) bookScan(serialTyped, true);
     if (searchTarget === "offserial" && serialTyped.trim()) offScan(serialTyped.trim());
     if (searchTarget === "dmgserial") { if (serialTyped.trim()) dmgScan(serialTyped.trim()); else if (dmg.item && !dmg.unit) { dmg.serialText = ""; drawTake(); } }
     if (searchTarget === "location" && locTyped.trim() && locDone) locDone(locTyped.trim());
@@ -2543,8 +2639,7 @@ face.load().then((f) => document.fonts.add(f)).catch(() => {}).finally(() => { i
    with which order is decided when its Order Label is printed in the make room) and
    moves the order to "To make". Stock doesn't change. Orders can be picked one at a
    time, or together from the combined pick list. */
-let oData = { orders: [], recipes: {}, loaded: false }, oTab = "to_pick", oBusy = false, oTimer = null;
-let pk = { order: null, rows: [], picked: [], seen: [], msg: null, saveTimer: null, saving: null, unsaved: false };
+let oData = { orders: [], recipes: {}, loaded: false, at: 0, failed: false, doneFailed: false }, oTab = "to_pick", oBusy = false, oTimer = null;
 const PICK_STALE = 20 * 60000;
 const ICONS = [[/card reader/i, "\u{1F4B3}"], [/tablet|lenovo|tab /i, "\u{1F4F1}"], [/box/i, "\u{1F4E6}"], [/lead|cable|plug|charg/i, "\u{1F50C}"], [/screw|washer|insert/i, "\u{1F529}"], [/security|lock/i, "\u{1F512}"], [/sim/i, "\u{1F4F6}"], [/tape|glue/i, "\u{1F9F7}"]];
 const partIcon = (it) => {
@@ -2582,7 +2677,7 @@ document.querySelectorAll("[data-otab]").forEach((b) => (b.onclick = () => { oTa
 $("#oRefresh").onclick = () => loadOrders(true, true);
 
 function openOrders(tab) {
-  if (tab) oTab = tab;
+  if (tab) oTab = tab === "to_label" ? "to_make" : tab; // made and waiting for labels: shown under To make
   $("#hdrTitle").textContent = "Orders"; show("orders"); poke();
   drawOrders(); loadOrders(!oData.loaded);
   clearInterval(oTimer);
@@ -2594,10 +2689,11 @@ async function loadOrders(showLoading, force = false) {
   if (showLoading) overlay("Loading orders…", "", false, true);
   try {
     await Promise.race([S.syncOrders(force), new Promise((r) => setTimeout(r, 15000))]);
-    const [orders, recipes, done] = await Promise.all([S.webOrders(), S.orderRecipes(), S.ordersDoneToday().catch(() => []), freshStock(300000)]);
-    oData = { orders: [...orders.filter((o) => o.stage !== "done"), ...done], recipes, loaded: true };
+    const [orders, recipes, done] = await Promise.all([S.webOrders(), S.orderRecipes(), S.ordersDoneToday().catch(() => null), freshStock(300000)]);
+    oData = { orders: [...orders.filter((o) => o.stage !== "done"), ...(done || oData.orders.filter((o) => o.stage === "done"))], recipes, loaded: true, at: Date.now(), failed: false, doneFailed: !done };
     if (showLoading) hideOverlay();
   } catch (e) {
+    oData.failed = true;
     if (showLoading) overlay("Couldn't load the orders", friendlyError(e), true);
   } finally { oBusy = false; drawOrders(); }
 }
@@ -2637,10 +2733,13 @@ function drawOrders() {
   $("#oCntDone").textContent = oData.orders.filter((o) => o.stage === "done").length;
   document.querySelectorAll("[data-otab]").forEach((b) => b.classList.toggle("on", b.dataset.otab === oTab));
   $("#oHint").textContent = oTab === "to_make" ? "Picked and ready to build" : oTab === "done" ? "Order Label printed today" : oTab === "hold" ? "Waiting for artwork or parts: tap one to release it" : "Oldest first · tap Refresh for the newest orders";
+  const old = oData.loaded && oData.failed;
+  if (old) $("#oHint").textContent = `\u26a0 Couldn't update: this is the list from ${timeOf(new Date(oData.at).toISOString())}`;
+  $("#oHint").classList.toggle("bad", old);
   const nb = oData.loaded ? batchEligible().length : 0;
   $("#oBatch").textContent = `\u{1F9FE} Pick list${nb ? ` (${nb} order${nb === 1 ? "" : "s"})` : ""}`;
   $("#oBatch").style.display = oTab === "to_pick" ? "" : "none";
-  if (!oData.loaded) { $("#oList").innerHTML = `<div class="o-empty">Loading…</div>`; return; }
+  if (!oData.loaded) { $("#oList").innerHTML = `<div class="o-empty">${oData.failed ? "Couldn't load the orders. Check the internet, then tap Refresh." : "Loading…"}</div>`; return; }
   $("#oList").innerHTML = list.length ? list.map((o) => {
     const st = orderStatus(o), age = daysOld(o.date_created);
     const right = o.stage === "done" && o.outside_flow ? `Label printed by ${first(o.label)}${o.label && o.label.sumup ? ` \u00b7 reader ${esc(o.label.sumup)}` : ""}` : o.stage === "done" ? `Picked by ${first(o.picked_by)} · made by ${first(o.made_by)}${o.label && o.label.sumup ? ` · reader ${esc(o.label.sumup)}` : ""}`
@@ -2649,7 +2748,7 @@ function drawOrders() {
       : `Ordered ${dayMonth(o.date_created)} · ${age} day${age === 1 ? "" : "s"}`;
     return `<button class="o-row" data-oid="${esc(o.id)}"><div class="n">#${esc(o.number)}</div><div class="c">${esc(o.customer || "(no name)")}</div><span class="o-st ${st.cls}">${esc(st.text)}</span>` +
       `<div class="p">${unitsTag(o)}${sourceTag(o)}${optionText(o)}</div><span class="o-age ${age > 14 && o.stage === "to_pick" ? "old" : ""}">${right}</span></button>`;
-  }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? "No website orders finished today yet." : oTab === "hold" ? "No orders on hold." : "No website orders waiting to be picked."}</div>`;
+  }).join("") : `<div class="o-empty">${oTab === "to_make" ? "Nothing waiting to be made." : oTab === "done" ? (oData.doneFailed ? "Couldn't load today's finished orders. Tap Refresh." : "No website orders finished today yet.") : oTab === "hold" ? "No orders on hold." : "No website orders waiting to be picked."}</div>`;
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
     if (!o) return;
@@ -2674,7 +2773,6 @@ function orderCardHtml(o, extra = "") {
 }
 
 /* ---------- making one order ---------- */
-let mk = { order: null, steps: [], done: [], msg: null, saveTimer: null, saving: null };
 async function openMake(o, takeOver = false) {
   overlay(`Opening #${o.number}…`, "", false, true);
   let r;
@@ -2688,11 +2786,15 @@ async function openMake(o, takeOver = false) {
   if (r.order.stage === "to_label") return openOrderLabelFor(r.order);
   mk.order = r.order;
   mk.steps = planOrder(r.order, oData.recipes).steps.map((x) => ({ ...x, key: `${x.line_id}|${x.why}|${x.text}` }));
-  const keys = new Set(mk.steps.map((x) => x.key));
-  mk.done = (r.order.steps_done || []).filter((k) => keys.has(k));
+  const keys = new Set(mk.steps.map((x) => x.key)), kept = unsavedFor(o.id, "make"), theirs = r.order.steps_done || [];
+  const mine = !!kept && canSend(kept, theirs); // ticked on this tablet without internet
+  if (kept && !mine) dropUnsaved(o.id);
+  mk.base = theirs; mk.unsaved = mine;
+  mk.done = (mine ? kept.list : theirs).filter((k) => keys.has(k));
   mk.msg = mk.steps.length ? ["info", `Build #${r.order.number}, ticking each step as you go.`, "The parts picked for it are in its tray."] : ["info", "No build steps are set for this product.", "Build it as normal, then tap Made."];
   $("#hdrTitle").textContent = `Making #${r.order.number}`; show("make"); poke();
-  drawMake();
+  drawMake(); drawQueue();
+  if (mine) queueMakeSave();
 }
 function drawMake() {
   const o = mk.order;
@@ -2702,6 +2804,7 @@ function drawMake() {
   $("#mkLeft").innerHTML = orderCardHtml(o, used ? `<div class="o-used"><b>Picked for it:</b> ${used}</div>` : "");
   const n = mk.done.length, total = mk.steps.length;
   $("#mkProg").innerHTML = total ? `Build steps · ${n} of ${total} done <div class="o-bar"><i style="width:${(n / total) * 100}%"></i></div>` : "No build steps set";
+  if (mk.unsaved) $("#mkProg").insertAdjacentHTML("beforeend", NOT_SENT);
   $("#mkMsg").innerHTML = mk.msg ? `<div class="o-msg ${mk.msg[0]}">${esc(mk.msg[1])}${mk.msg[2] ? `<small>${esc(mk.msg[2])}</small>` : ""}</div>` : "";
   $("#mkSteps").innerHTML = mk.steps.map((x, i) => {
     const d = mk.done.includes(x.key);
@@ -2722,18 +2825,35 @@ function drawMake() {
   $("#mkDone").disabled = left > 0;
   $("#mkDone").textContent = left > 0 ? `Tick ${left} more step${left === 1 ? "" : "s"}` : "Made ✓ Next: Order Label";
 }
-function queueMakeSave() { clearTimeout(mk.saveTimer); mk.saveTimer = setTimeout(() => saveMakeNow({}).catch(() => {}), 700); }
+const NOT_SENT = `<span class="o-unsent">No internet: kept on this tablet, sent when it's back</span>`;
+function queueMakeSave() {
+  if (mk.order) keepUnsaved({ id: mk.order.id, number: mk.order.number, kind: "make", list: mk.done, base: mk.base });
+  clearTimeout(mk.saveTimer); mk.saveTimer = setTimeout(() => saveMakeNow({}).catch(() => {}), 700);
+}
 function saveMakeNow(opts, o = mk.order) {
   clearTimeout(mk.saveTimer);
   if (!o) return Promise.resolve();
   const done = [...mk.done];
-  mk.saving = (mk.saving || Promise.resolve()).catch(() => {}).then(() => S.saveMake(o.id, done, opts));
+  keepUnsaved({ id: o.id, number: o.number, kind: "make", list: done, base: mk.base });
+  const run = async () => {
+    const here = () => mk.order === o;
+    try {
+      await S.saveMake(o.id, done, opts);
+      unsavedSent(o.id, "make", done);
+      if (here()) { mk.base = done; mk.unsaved = false; drawMake(); }
+    } catch (e) {
+      if (isNetworkError(e)) { if (here()) { mk.unsaved = true; drawMake(); } }
+      else if (here()) { mk.msg = ["bad", "That step wasn't saved.", friendlyError(e)]; drawMake(); }
+      throw e;
+    }
+  };
+  mk.saving = (mk.saving || Promise.resolve()).catch(() => {}).then(run);
   return mk.saving;
 }
 async function pauseMake() {
   const o = mk.order;
   mk.order = null;
-  if (o) { overlay("Saving…", "", false, true); try { await saveMakeNow({ pause: true }, o); hideOverlay(); } catch (e) { overlay("Couldn't save", friendlyError(e), true); } }
+  if (o) { overlay("Saving…", "", false, true); try { await saveMakeNow({ pause: true }, o); hideOverlay(); } catch (e) { notSaved(e, "ticked"); } drawQueue(); }
   loadOrders(false); openOrders("to_make");
 }
 $("#mkPause").onclick = () => pauseMake();
@@ -2747,7 +2867,7 @@ $("#mkDone").onclick = () => {
     try {
       await saveMakeNow({}, o).catch(() => {});
       const r = await S.madeOrder(o.id);
-      mk.order = null; o.stage = "to_label";
+      mk.order = null; o.stage = "to_label"; dropUnsaved(o.id);
       openOrderLabelFor(o, r.short && r.short.length ? `Stock record was short, so less came off: ${r.short.join("; ")}. Tell a manager.` : "");
     } catch (e) { overlay("Couldn't mark it made", friendlyError(e), true); }
   } });
@@ -2901,6 +3021,7 @@ async function checkUnitSerial(code, kind) {
   let u = null;
   try { u = await S.lookupSerial(code); } catch (e) { return { bad: ["Couldn't check that serial number.", friendlyError(e)] }; }
   const serial = (u && u.serial_number) || S.normaliseSerial(code);
+  if (!u && looksLikeProductBarcode(code)) return { bad: [`${code} looks like a product barcode, not a serial number.`, "Scan the barcode marked S/N or Serial. If it really is the serial, book it in first (Stock, Book in serials)."] };
   if (!u) return { serial, note: `${serial} isn't booked in to Payaz Stock. It will still be recorded on this order. Check it's the ${word}.` };
   const isReader = boxForUnit(u) === "sumup";
   if (kind === "reader" && !isReader) return { bad: [`That's a ${u.item_name || "tablet"}, not a card reader.`, "Scan the card reader's box."] };
@@ -2954,6 +3075,23 @@ async function unitsScan(code) {
     await labelUnit(un.pending, c.serial, c.note);
   } finally { un.busy = false; }
 }
+/** Save that a unit's label has printed, offering to try again. null if they leave it. */
+async function saveLabelled(n, tablet) {
+  for (let tries = 1; ; tries++) {
+    try { return await withTimeout(saveUnit("label", n, { tablet }), 35000); }
+    catch (e) {
+      // The last unit was saved the first time and only the answer was lost: the order is done
+      if (e.code === "done" && tries > 1) return { done: true };
+      const again = await new Promise((resolve) => {
+        const answer = (yes) => { $("#ovBtn").onclick = hideOverlay; hideOverlay(); resolve(yes); };
+        overlay(`Unit ${n}'s label printed, but isn't saved yet`, `${friendlyError(e)}\n\nDon't print it again. ${isNetworkError(e) ? "Tap Try again when the internet is back." : "Tap Try again, or tell a manager."}`, true, false, { label: "Try again", closeLabel: "Leave it", run: () => answer(true) });
+        $("#ovBtn").onclick = () => answer(false);
+      });
+      if (!again) return null;
+      overlay("Saving\u2026", "", false, true);
+    }
+  }
+}
 async function labelUnit(n, tablet, note = "") {
   const u = un.units.find((x) => x.n === n), o = un.order;
   const values = { order: String(o.number), sumup: u.reader, ...(tablet ? { tablet } : {}) };
@@ -2963,9 +3101,8 @@ async function labelUnit(n, tablet, note = "") {
     overlay("Printed ✓", "Recording in Payaz Stock…", false, true);
     const d = await recordDispatch(values);
     if (d.queued.length) d.problems.push(`No internet: ${d.queued.join(" and ")} will be recorded in Payaz Stock automatically as soon as it's back.`);
-    let r;
-    try { r = await saveUnit("label", n, { tablet }); }
-    catch (e) { return overlay(`Unit ${n} label printed, but not saved`, `${friendlyError(e)}\nScan its tag and tablet again (the label can be printed again).`, true); }
+    const r = await saveLabelled(n, tablet);
+    if (!r) return;
     un.pending = 0;
     if (r.done) {
       oData.loaded && loadOrders(false);
@@ -2989,7 +3126,7 @@ function leaveUnits() {
   const o = un.order;
   un.order = null;
   if (un.phase === "tag" && mk.order && o && o.stage !== "to_label") { $("#hdrTitle").textContent = `Making #${mk.order.number}`; if (o) mk.order.units = o.units; show("make"); return drawMake(); }
-  loadOrders(false); openOrders(o && o.stage === "to_label" ? "to_label" : "to_make");
+  loadOrders(false); openOrders("to_make");
 }
 $("#mkUnits").onclick = () => { if (mk.order) openUnits(mk.order, "tag"); };
 
@@ -3010,12 +3147,18 @@ async function openPick(o, takeOver = false) {
   pk.order = r.order;
   pk.rows = planOrder(r.order, oData.recipes).parts.map((x) => ({ ...x, item: itemOf(x.item_id) }));
   const keys = new Set(pk.rows.map((x) => x.key));
-  pk.picked = (r.order.picked || []).filter((x) => keys.has(x.key)).map(({ serial, ...x }) => x);
+  const theirs = r.order.picked || [], kept = unsavedFor(o.id, "pick");
+  const mine = !!kept && canSend(kept, theirs); // picked on this tablet without internet
+  if (kept && !mine) dropUnsaved(o.id);
+  pk.picked = (mine ? kept.list : theirs).filter((x) => keys.has(x.key)).map(({ serial, ...x }) => x);
+  pk.base = theirs;
   pk.seen = [];
-  pk.unsaved = false;
+  pk.unsaved = mine;
   pk.msg = pk.picked.length ? ["info", `Carrying on: ${pk.picked.length} already picked.`, "Scan the next part."] : ["info", `Put everything in a tray marked ${r.order.number}.`, "Go to the highlighted shelf and scan the part."];
+  if (kept && !mine) pk.msg = ["bad", "Someone else has carried on with this order since.", `This tablet's own list (${workText(kept)} without internet) wasn't used. Check the tray against the list.`];
   $("#hdrTitle").textContent = `Picking #${r.order.number}`; show("pick"); poke();
-  drawPick();
+  drawPick(); drawQueue();
+  if (mine) queuePickSave();
 }
 const rowDone = (row) => pk.picked.filter((x) => x.key === row.key).reduce((n, x) => n + x.qty, 0);
 const rowLeft = (row) => Math.max(0, row.qty - rowDone(row));
@@ -3024,7 +3167,7 @@ function drawPick() {
   if (!o) return;
   $("#pkLeft").innerHTML = orderCardHtml(o);
   const total = pk.rows.reduce((n, x) => n + x.qty, 0), done = pk.rows.reduce((n, x) => n + Math.min(x.qty, rowDone(x)), 0);
-  $("#pkProg").innerHTML = `${done} of ${total} picked <div class="o-bar"><i style="width:${total ? (done / total) * 100 : 100}%"></i></div>${pk.unsaved ? `<span style="color:#b3263a;font-size:14px">Not saved yet (no internet?)</span>` : ""}`;
+  $("#pkProg").innerHTML = `${done} of ${total} picked <div class="o-bar"><i style="width:${total ? (done / total) * 100 : 100}%"></i></div>${pk.unsaved ? NOT_SENT : ""}`;
   $("#pkMsg").innerHTML = pk.msg ? `<div class="o-msg ${pk.msg[0]}">${esc(pk.msg[1])}${pk.msg[2] ? `<small>${esc(pk.msg[2])}</small>` : ""}</div>` : "";
   const next = pk.rows.findIndex((x) => rowLeft(x) > 0);
   $("#pkParts").innerHTML = pk.rows.length ? pk.rows.map((row, i) => {
@@ -3091,18 +3234,24 @@ async function pickScan(code) {
   addPicked(row, serial);
 }
 function queuePickSave() {
+  if (pk.order) keepUnsaved({ id: pk.order.id, number: pk.order.number, kind: "pick", list: pk.picked, base: pk.base });
   clearTimeout(pk.saveTimer);
   pk.saveTimer = setTimeout(() => savePickNow({}).catch(() => {}), 700);
 }
 async function savePickNow(opts, o = pk.order) {
   clearTimeout(pk.saveTimer);
   if (!o) return;
+  const picked = [...pk.picked]; // as it is now: another order may be open by the time this runs
+  keepUnsaved({ id: o.id, number: o.number, kind: "pick", list: picked, base: pk.base });
   const run = async () => {
+    const here = () => pk.order === o;
     try {
-      await S.savePick(o.id, pk.picked, opts);
-      pk.unsaved = false; if (pk.order === o) drawPick();
+      await S.savePick(o.id, picked, opts);
+      unsavedSent(o.id, "pick", picked);
+      if (here()) { pk.base = picked; pk.unsaved = false; drawPick(); }
     } catch (e) {
-      if (e.code === "offline") { pk.unsaved = true; if (pk.order === o) drawPick(); }
+      if (isNetworkError(e)) { if (here()) { pk.unsaved = true; drawPick(); } }
+      else if (here()) setPickMsg("bad", "That part wasn't saved.", friendlyError(e));
       throw e;
     }
   };
@@ -3122,10 +3271,15 @@ $("#pkDone").onclick = async () => {
     overlay("Couldn't finish picking", friendlyError(e), true);
   }
 };
+/** Pausing an order without an answer from Payaz Stock: say truthfully where the work is. */
+function notSaved(e, did) {
+  if (isNetworkError(e)) overlay("No internet: kept on this tablet", `What you've ${did} is safe here and is sent by itself when the internet is back. Until then, carry on with this order on this tablet only.`);
+  else overlay("Couldn't save", friendlyError(e), true);
+}
 async function pausePick() {
   const o = pk.order;
   pk.order = null;
-  if (o) { overlay("Saving…", "", false, true); try { await savePickNow({ pause: true }, o); hideOverlay(); } catch (e) { overlay("Saved on this tablet only", "Couldn't reach Payaz Stock. Picked items will need scanning again if the tablet is restarted.", true); } }
+  if (o) { overlay("Saving…", "", false, true); try { await savePickNow({ pause: true }, o); hideOverlay(); } catch (e) { notSaved(e, "picked"); } drawQueue(); }
   loadOrders(false); openOrders();
 }
 $("#pkPause").onclick = () => pausePick();
@@ -3142,7 +3296,7 @@ async function holdFromPick(reason) {
   if (!o) return;
   overlay("Saving\u2026", "", false, true);
   try {
-    await savePickNow({ pause: true }, o).catch(() => {});
+    await savePickNow({ pause: true }, o);
     await S.holdOrder(o.id, true, reason);
     pk.order = null;
     openOrders("to_pick"); loadOrders(false);
@@ -3320,7 +3474,7 @@ $("#btDone").onclick = () => {
 };
 
 /* ---------- manual orders: added here, then picked, made and labelled like website orders ---------- */
-let mo = { number: "", customer: "", town: "", note: "", search: "", lines: [], products: [], msg: null };
+let mo = { number: "", customer: "", town: "", note: "", search: "", lines: [], products: [], msg: null, state: "" };
 function moTyped(t) { return t === "mo_number" ? mo.number : t === "mo_customer" ? mo.customer : t === "mo_town" ? mo.town : t === "mo_note" ? mo.note : mo.search; }
 function moSet(t, v) {
   if (t === "mo_number") mo.number = v.toUpperCase().replace(/\s+/g, "").slice(0, 20);
@@ -3331,17 +3485,19 @@ function moSet(t, v) {
   drawManual();
 }
 async function openManual() {
-  mo = { number: "", customer: "", town: "", note: "", search: "", lines: [], products: [], msg: ["info", "Fill in the order, then add its products.", ""] };
+  mo = { number: "", customer: "", town: "", note: "", search: "", lines: [], products: [], state: "", msg: ["info", "Fill in the order, then add its products.", ""] };
   $("#hdrTitle").textContent = "Manual order"; show("morder"); poke();
   drawManual();
   try {
-    const woo = await S.wooProducts().catch(() => []);
+    let failed = false;
+    const woo = await S.wooProducts().catch(() => { failed = true; return []; });
     const m = new Map();
     const add = (id, name) => { if (!m.has(id)) m.set(id, { product_id: id, name, options: new Map() }); return m.get(id); };
     for (const w of woo) { const p = add(Number(w.id), w.name); (w.attributes || []).forEach((a) => { const s = p.options.get(a.name) || new Set(); (a.options || []).forEach((x) => s.add(x)); p.options.set(a.name, s); }); }
     Object.values(oData.recipes || {}).filter((r) => Number(r.product_id) > 0).forEach((r) => { const p = add(Number(r.product_id), r.name); (r.options || []).forEach((o) => { const s = p.options.get(o.key) || new Set(); s.add(o.value); p.options.set(o.key, s); }); });
     mo.products = [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
-  } catch (e) {}
+    mo.state = failed ? "failed" : "ok";
+  } catch (e) { mo.state = "failed"; }
   drawManual();
 }
 $("#oManual").onclick = () => openManual();
@@ -3362,7 +3518,7 @@ function drawManual() {
   const list = mo.products.filter((p) => !q || p.name.toLowerCase().includes(q));
   $("#moSearch").textContent = mo.search ? `\u{1F50D} ${mo.search}` : "\u{1F50D} Find a product";
   $("#moProducts").innerHTML = list.length ? list.map((p) => `<button class="o-prodbtn" data-mp="${p.product_id}"><span>${esc(p.name)}</span><small>${oData.recipes[String(p.product_id)] ? "parts set" : "no parts list"}</small></button>`).join("")
-    : `<div class="o-empty">${mo.products.length ? "No products match." : "No products yet. A manager can bring them in on the website: Website orders > Parts lists."}</div>`;
+    : `<div class="o-empty">${mo.products.length ? "No products match." : mo.state === "failed" ? "Couldn't load the products. Check the internet, then tap Cancel and open this again." : !mo.state ? "Loading…" : "No products yet. A manager can bring them in on the website: Website orders > Parts lists."}</div>`;
   $("#moProducts").querySelectorAll("[data-mp]").forEach((b) => (b.onclick = () => {
     const p = mo.products.find((x) => x.product_id === Number(b.dataset.mp));
     mo.lines.push({ product_id: p.product_id, name: p.name, qty: 1, opts: {} });
@@ -3403,6 +3559,7 @@ function manualMenu(o) {
 // The same tiles as the website. Tap one (e.g. Giving Station), choose how many and
 // Build: all its parts come off stock under your name. Tablets and card readers aren't
 // in tiles: they go out on the Order Label (Next: Order Label).
+let prodFailed = false;
 let prodTiles = [], bsTile = null, bsQty = 1, bsBusy = false;
 const prodSession = [];
 const canBuild = (t) => {
@@ -3415,8 +3572,8 @@ async function openProd() {
   overlay("Loading…", "", false, true);
   try {
     const [tiles] = await Promise.all([S.productionTiles(), freshStock(15000)]);
-    prodTiles = tiles; hideOverlay();
-  } catch (e) { overlay("Couldn't load Production Floor", friendlyError(e), true); }
+    prodTiles = tiles; prodFailed = false; hideOverlay();
+  } catch (e) { prodFailed = true; overlay("Couldn't load Production Floor", friendlyError(e), true); }
   drawProd();
 }
 function drawProd() {
@@ -3428,7 +3585,7 @@ function drawProd() {
     const badge = !hasParts ? `<div class="cb none">No parts set up</div>` : serialPart ? `<div class="cb warn">Has a tablet or card reader: ask a manager</div>` : `<div class="cb ${n ? "" : "none"}">${n} ready</div>`;
     return `<button class="ptile" data-id="${esc(t.id)}"><div class="pic">${tilePic(t)}</div><div class="nm">${esc(t.name || "(no name)")}</div>${badge}</button>`;
   }).join("");
-  $("#prodEmpty").textContent = prodTiles.length ? "" : "No Production Floor tiles yet. Set them up on the website: Payaz Stock > Production Floor.";
+  $("#prodEmpty").textContent = prodTiles.length ? "" : prodFailed ? "Couldn't load Production Floor. Check the internet, then tap Refresh." : "No Production Floor tiles yet. Set them up on the website: Payaz Stock > Production Floor.";
   $("#prodGrid").querySelectorAll("[data-id]").forEach((b) => (b.onclick = () => openBuild(prodTiles.find((t) => t.id === b.dataset.id))));
   $("#prodSession").innerHTML = `<h4>BUILT THIS SESSION</h4>` + (prodSession.length ? prodSession.map((x, i) =>
     `<div class="it${x.undone ? " undone" : ""}"><div class="itrow"><span>${x.qty} \u00d7 ${esc(x.name)}<small>${esc(x.what)} \u00b7 ${x.time}</small></span>` +
