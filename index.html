@@ -585,7 +585,9 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 .o-prodbtn { background: #fff; border: 3px solid var(--line); border-radius: var(--r); padding: 10px 14px; text-align: left; width: 100%; font-size: 18px; font-weight: 800; color: var(--navy); display: flex; justify-content: space-between; gap: 10px; }
 .o-prodbtn small { font-size: 13px; font-weight: 700; color: var(--muted); }
 
-#overlay .box:has(#ovAlt3[style=""]) { max-width: 1080px; }
+#overlay .box:has(#ovAlt2[style=""]), #overlay .box:has(#ovAlt3[style=""]) { max-width: min(1080px, 94vw); }
+#overlay .btnrow { flex-wrap: wrap; }
+#overlay .box:has(#ovAlt2[style=""]) .btnrow button { padding-left: 28px; padding-right: 28px; }
 #overlay .box:has(#ovAlt3[style=""]) .btnrow button { padding-left: 18px; padding-right: 18px; }
 #overlay .btnrow button { white-space: nowrap; }
 </style>

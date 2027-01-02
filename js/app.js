@@ -254,9 +254,10 @@ function nextUnit(values) {
 /** Last unit printed: go home, unless they tap to do another unit for the same order. */
 function offerAnother(values, sub) {
   const back = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; if ($("#edit").classList.contains("on")) home(); };
-  const t = setTimeout(back, 4000);
+  const photo = photoButton(ouKey(values.order), back, () => clearTimeout(t));
+  const t = setTimeout(back, photo ? 7000 : 4000);
   overlay("Printed ✓", sub, false, false, { label: `+ Another unit for ${ouKey(values.order)}`, closeLabel: "Done",
-    run: () => { clearTimeout(t); ou.qty = ou.done + 1; nextUnit(values); } });
+    run: () => { clearTimeout(t); ou.qty = ou.done + 1; nextUnit(values); }, second: photo });
   $("#ovBtn").onclick = () => { clearTimeout(t); back(); };
 }
 function openMode(m) {
@@ -542,7 +543,7 @@ let pk = { order: null, rows: [], picked: [], base: [], seen: [], msg: null, sav
 let mk = { order: null, steps: [], done: [], base: [], msg: null, saveTimer: null, saving: null, unsaved: false };
 const openWork = (x) => { const o = x.kind === "pick" ? pk.order : mk.order; return !!o && o.id === x.id; };
 const unsavedWaiting = () => unsavedAll().filter((x) => !openWork(x));
-const waitingCount = () => queueLoad().length + unsavedWaiting().length;
+const waitingCount = () => queueLoad().length + unsavedWaiting().length + photosLoad().length;
 const workText = (x) => (x.kind === "pick" ? `${x.list.length} part${x.list.length === 1 ? "" : "s"} picked` : `${x.list.length} build step${x.list.length === 1 ? "" : "s"} ticked`);
 let unsavedBusy = false;
 /** Send the picking and build steps kept on this tablet, now that there may be internet. */
@@ -575,7 +576,48 @@ async function sendUnsaved() {
     }
   } finally { unsavedBusy = false; drawQueue(); }
 }
-const sendWaiting = () => Promise.all([queueSend(), sendUnsaved()]);
+const sendWaiting = () => Promise.all([queueSend(), sendUnsaved(), photosSend()]);
+// Photos of packed orders: kept on the tablet until Payaz Stock has them
+const PHOTO_KEY = "payaz-photo-queue";
+const photosLoad = () => { try { return JSON.parse(localStorage.getItem(PHOTO_KEY)) || []; } catch (e) { return []; } };
+/** False if this tablet has no room left for it */
+function photosSave(list) { try { localStorage.setItem(PHOTO_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } finally { drawQueue(); } }
+let photosBusy = false, photoError = "";
+async function photosSend() {
+  if (photosBusy || !S.person || !navigator.onLine) return;
+  photosBusy = true;
+  try {
+    for (const x of photosLoad()) {
+      try { await withTimeout(S.orderPhoto(x.order, x.id, x.image, x.personId), 40000); }
+      catch (e) {
+        if (isNetworkError(e)) break; // try again later
+        photoError = friendlyError(e);
+        queueNote(`Order ${x.order}: its photo wasn't kept. ${photoError}`);
+      }
+      photosSave(photosLoad().filter((y) => y.id !== x.id));
+    }
+  } finally { photosBusy = false; }
+}
+/** Take a photo of a packed order (never required): saved here first, then sent. */
+async function photoOfOrder(order, then = () => {}) {
+  const personId = S.person && S.person.id;
+  let picture = "";
+  try { picture = await takePicture(`Order ${order}`); if (picture) picture = await shrinkPhoto(picture, 1200, 0.7); }
+  catch (e) { overlay("Camera not available", (e && e.message) || "", true); return then(); }
+  if (!picture) return then();
+  const id = `ph_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  if (!photosSave([...photosLoad(), { id, order, image: picture, personId, at: new Date().toISOString() }])) { overlay("No room for the photo", "Other photos are still waiting for the internet. Nothing else is affected.", true); return then(); }
+  then();
+  overlay("Saving the photo\u2026", "", false, true);
+  photoError = "";
+  await photosSend();
+  const waiting = photosLoad().some((x) => x.id === id);
+  if (!waiting && photoError) return overlay("The photo wasn't kept", photoError, true);
+  overlay(waiting ? "Photo kept on this tablet" : "Photo saved \u2713", waiting ? "It'll be sent by itself when the internet is back." : `Order ${order}. It's in Payaz Stock.`, false, false, { label: "Take another", closeLabel: "Done", run: () => photoOfOrder(order) });
+  hideOverlaySoon(5000);
+}
+const photoButton = (order, then, before = () => {}) => (S.photosReady ? { label: "Add a photo", run: () => { before(); photoOfOrder(order, then); } } : null);
+S.watch((u) => { if (u && S.canPhoto) S.canPhoto(); });
 let queueBusy = false;
 async function queueSend() {
   if (queueBusy || !queueLoad().length || !navigator.onLine) return;
@@ -618,8 +660,8 @@ function drawQueue() {
   btn.textContent = n ? `\u23f3 ${n} waiting to send` : `\u26a0 ${queueNotes.length} to check`;
 }
 $("#queueBtn").onclick = async () => {
-  const q = [...queueLoad(), ...unsavedWaiting()];
-  const list = q.map((x) => `${x.list ? `Order ${x.number}: ${workText(x)}` : queueText(x)} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
+  const q = [...queueLoad(), ...unsavedWaiting(), ...photosLoad()];
+  const list = q.map((x) => `${x.image ? `Order ${x.order}: photo` : x.list ? `Order ${x.number}: ${workText(x)}` : queueText(x)} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
   overlay(q.length ? `${q.length} waiting to send to Payaz Stock` : "Sent, but check these",
     [...list, ...(q.length ? ["", "They'll be sent automatically when the internet is back. No need to print again."] : []), ...queueNotes].join("\n"),
     !q.length, false, q.length ? { label: "Try now", run: () => sendWaiting() } : null);
@@ -2462,18 +2504,31 @@ document.querySelectorAll("#niTrack button").forEach((b) => (b.onclick = (e) => 
 $("#niPrintAfter button").onclick = (e) => { e.preventDefault(); niPrintAfter = !niPrintAfter; drawNewItem(); };
 $("#niScan").onclick = (e) => { e.preventDefault(); scanWithCamera((code) => { $("#niBarcode").value = code.trim(); drawNewItem(); }); };
 // Photos: the same size and format the stock app uses (up to 600 x 600, JPEG 80%).
-function shrinkPhoto(dataUrl) {
+function shrinkPhoto(dataUrl, side = 600, quality = 0.8) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const k = Math.min(1, 600 / img.width, 600 / img.height);
+      const k = Math.min(1, side / img.width, side / img.height);
       const c = document.createElement("canvas");
       c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
       c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-      resolve(c.toDataURL("image/jpeg", 0.8));
+      resolve(c.toDataURL("image/jpeg", quality));
     };
     img.onerror = () => reject(new Error("That picture couldn't be read."));
     img.src = dataUrl;
+  });
+}
+/** The camera, for a photo of a packed order. "" if they came back without taking one. */
+function takePicture(title) {
+  if (NATIVE && window.Capacitor.Plugins.Camera)
+    return window.Capacitor.Plugins.Camera.getPhoto({ quality: 80, resultType: "dataUrl", source: "CAMERA", width: 1600, correctOrientation: true, promptLabelHeader: title })
+      .then((p) => (p && p.dataUrl) || "", (e) => { if (/cancel/i.test(e && e.message)) return ""; throw e; });
+  return new Promise((resolve, reject) => {
+    const f = document.createElement("input");
+    f.type = "file"; f.accept = "image/*"; f.capture = "environment";
+    f.oncancel = () => resolve("");
+    f.onchange = () => { if (!f.files[0]) return resolve(""); const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(new Error("That picture couldn't be read.")); r.readAsDataURL(f.files[0]); };
+    f.click();
   });
 }
 async function usePhoto(dataUrl) {
@@ -2883,8 +2938,8 @@ function drawOrders() {
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
     if (!o) return;
-    if (o.stage === "done" && o.label && o.label.none) return overlay(`Order #${o.number} is done`, `Marked done without a label at ${timeOf(o.label.at)} by ${o.label.name || "?"}.`);
-    if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}`);
+    if (o.stage === "done" && o.label && o.label.none) return overlay(`Order #${o.number} is done`, `Marked done without a label at ${timeOf(o.label.at)} by ${o.label.name || "?"}.${photosText(o)}`, false, false, photoChoice(o));
+    if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}${photosText(o)}`, false, false, photoChoice(o));
     if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. ${isMultiUnit(o) ? "Label each unit next: scan its tag, then its tablet." : "Print its Order Label next."}`, false, false,
       { label: isMultiUnit(o) ? "Label units" : "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Mark as done", run: () => markDoneFlow(o) }, third: { label: "Undo Made", run: () => undoMadeFlow(o) } });
     if (tabOf(o) === "hold") return overlay(`#${o.number} is on hold`, `${o.on_hold.label}. Put on hold by ${o.on_hold.name} on ${dayMonth(o.on_hold.at)}.\nRelease it when it's ready to pick: it goes back to To pick and onto the pick list.`, false, false,
@@ -3024,6 +3079,9 @@ function openOrderLabelFor(o, note = "", quiet = false) {
   overlay(`#${o.number} made ✓`, `${what ? `Now scan ${what} going in this box, then press PRINT.` : "Press PRINT for its Order Label."}${note ? `\n\n${note}` : ""}`, !!note,
     false, { label: "Undo Made", closeLabel: "OK", run: () => undoMadeFlow(o), ...(serialPartsOf(o).length ? {} : { second: { label: "Mark as done (no label)", run: () => markDoneFlow(o) } }) });
 }
+/** "Add a photo" under a message about an order that's done, if Payaz Stock can take one */
+const photoChoice = (o) => { const p = photoButton(o.number); return p && { ...p, closeLabel: "OK" }; };
+const photosText = (o) => (o.photo_count ? `\n${o.photo_count} photo${o.photo_count === 1 ? "" : "s"} of it packed` : "");
 const serialPartsOf = (o) => Object.keys(sumByItem(o.picked || [])).map(itemOf).filter((it) => it && it.tracking_type === "serial");
 /** Mark a made order done without an Order Label (items that don't need one). */
 function markDoneFlow(o) {
@@ -3036,7 +3094,7 @@ function markDoneFlow(o) {
       await S.markDone(o.id);
       vals.order = ""; vals.sumup = ""; vals.tablet = ""; Object.keys(serialInfo).forEach((k) => (serialInfo[k] = null));
       openOrders("done"); loadOrders(false);
-      overlay(`#${o.number} done \u2713`, "No label needed. It's on the Done today list.");
+      overlay(`#${o.number} done \u2713`, "No label needed. It's on the Done today list.", false, false, photoChoice(o));
     } catch (e) { overlay("Couldn't mark it done", friendlyError(e), true); }
   } });
 }
@@ -3239,7 +3297,7 @@ async function labelUnit(n, tablet, note = "") {
     if (r.done) {
       oData.loaded && loadOrders(false);
       const fin = () => { un.order = null; openOrders("done"); };
-      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length);
+      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length, false, photoChoice(o));
       $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; fin(); };
       return;
     }

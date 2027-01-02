@@ -768,6 +768,17 @@ export const stock = {
     const { user } = await this._ctx(personId);
     return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }, user);
   },
+  /** Can Payaz Stock take photos of packed orders yet? Asked once it has answered yes. */
+  photosReady: false,
+  async canPhoto() {
+    if (!this.photosReady) try { this.photosReady = !!(await (await fetchSoon(`${SERVER}/api/orders/photo`, {}, 6000)).json()).photos; } catch (e) {}
+    return this.photosReady;
+  },
+  /** A photo of a packed order. The same photo sent twice is kept once. */
+  async orderPhoto(number, photoId, image, personId = null) {
+    const { user } = await this._ctx(personId);
+    return this.ordersApi("photo", { number, photoId, image, device: this.deviceName }, user);
+  },
   /** Orders whose picked card readers / tablets weren't scanned out on an Order Label in time.
    *  Returns { orders: [{ id, number, customer, stage, picked_at, picked_by, missing: [{ item_id, name, qty }] }], days }. */
   unaccounted() { return this.ordersApi("unaccounted", {}); },
