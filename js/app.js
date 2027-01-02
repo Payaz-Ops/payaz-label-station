@@ -578,7 +578,7 @@ async function sendUnsaved() {
 }
 const sendWaiting = () => Promise.all([queueSend(), sendUnsaved(), photosSend()]);
 // Photos of packed orders: kept on the tablet until Payaz Stock has them
-const PHOTO_KEY = "payaz-photo-queue";
+const PHOTO_KEY = "payaz-photo-queue", PHOTOS_WAITING = 8;
 const photosLoad = () => { try { return JSON.parse(localStorage.getItem(PHOTO_KEY)) || []; } catch (e) { return []; } };
 /** False if this tablet has no room left for it */
 function photosSave(list) { try { localStorage.setItem(PHOTO_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } finally { drawQueue(); } }
@@ -603,10 +603,12 @@ async function photoOfOrder(order, then = () => {}) {
   const personId = S.person && S.person.id;
   let picture = "";
   try { picture = await takePicture(`Order ${order}`); if (picture) picture = await shrinkPhoto(picture, 1200, 0.7); }
-  catch (e) { overlay("Camera not available", (e && e.message) || "", true); return then(); }
+  catch (e) { then(); return overlay("Camera not available", (e && e.message) || "", true); }
   if (!picture) return then();
+  // Kept to a few, so photos never use up the room the tablet needs for unsent orders and the Log
+  if (photosLoad().length >= PHOTOS_WAITING) { then(); return overlay("No room for the photo", `${PHOTOS_WAITING} photos are still waiting for the internet, so this one wasn't kept. The order itself isn't affected.`, true); }
   const id = `ph_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  if (!photosSave([...photosLoad(), { id, order, image: picture, personId, at: new Date().toISOString() }])) { overlay("No room for the photo", "Other photos are still waiting for the internet. Nothing else is affected.", true); return then(); }
+  if (!photosSave([...photosLoad(), { id, order, image: picture, personId, at: new Date().toISOString() }])) { then(); return overlay("No room for the photo", "This tablet's storage is full, so the photo wasn't kept. Tell a manager.", true); }
   then();
   overlay("Saving the photo\u2026", "", false, true);
   photoError = "";
@@ -683,6 +685,7 @@ function boxForUnit(u) {
 function acceptScan(code) {
   code = code.trim().replace(/[^\x20-\x7E]/g, "").slice(0, 40);
   if (!active || code.length < 2) return;
+  if (printAsk) return; // "Did the label come out?" needs its answer first
   if (mode !== "stock") {
     const product = S.findByCode && S.findByCode(code);
     if (product) { overlay("That's the product barcode", `${code} is on every ${product.name || "box"}. Scan the barcode marked S/N or Serial.`, true); typing = false; poke(); render(); return; }
@@ -1834,6 +1837,7 @@ async function spotAdvance(id, item, ok, diff, cost, missing, extra) {
 // Same as the stock app's Stock Take / Add Stock / Remove Stock scan modes:
 // each scan of the item counts 1; the result is saved with the same history text.
 let takeMode = "take", takeItem = null, takeCount = 0, takeLoc = "";
+let takeSaveId = ""; // the same for every try at saving this count, so adding or removing can only happen once
 let takeCounted = false; // false until something is scanned, tapped or typed: an item only looked up is never saved
 let takeSaving = null;   // while a count is being saved: { id, count, mode, done: Promise }
 const takeSession = [];
@@ -1902,7 +1906,8 @@ async function undoEntry(x) {
       x.what = `Undone: taken back out${r.newQty !== null ? ` (stock now ${r.newQty})` : ""}`;
       if (dlv.order && r.unit.received_order_id === dlv.order.id) dlv.order = { ...dlv.order, lines: dlv.order.lines.map((l) => (l.item_id === r.unit.item_id ? { ...l, received: Math.max(0, l.received - 1) } : l)) };
     } else {
-      const r = await S.adjustStock(x.undo.itemId, { change: -x.undo.delta, reason: `Undo: ${x.undo.label} (scanned by mistake)` });
+      x.undo.saveId = x.undo.saveId || S.newSaveId(); // tried again after a lost answer: undone once
+      const r = await S.adjustStock(x.undo.itemId, { saveId: x.undo.saveId, change: -x.undo.delta, reason: `Undo: ${x.undo.label} (scanned by mistake)` });
       x.what = `Undone: back to ${r.newQty}`;
     }
     x.undone = true;
@@ -1937,6 +1942,7 @@ function takeStart(item, scanned = false, resumeAt = null) {
   }
 
   const start = startCount({ scanned, mode: takeMode, resumeAt });
+  takeSaveId = S.newSaveId();
   takeItem = item; takeCount = start.count; takeCounted = start.counted; takeLoc = item.location || ""; drawTake(); poke();
   // Show the latest stock figure, not the one from when the list was loaded
   S.refreshItems([item.id]).then(() => {
@@ -2109,6 +2115,8 @@ function dlvItem(item, scanned = true) {
 function dlvScan(code, typed = false) {
   code = (code || "").trim();
   if (!code) return;
+  // Scanned while the last count is being saved: counted once that has finished
+  if (dlvSaving) { const mine = dlv; dlvSaving.then(() => (dlv === mine && takeMode === "delivery" ? dlvScan(code, typed) : overlay("Not counted", `${code} was scanned while the delivery was being saved. Scan it again.`, true))); return; }
   if (!S.items.length) { overlay("The stock list hasn't loaded", "Check the internet, then scan it again.", true); freshStock().catch(() => {}); return; }
   const product = S.findByCode(code), mine = dlv, o = dlv.order;
   if (product || !o) { if (product) dlvItem(product); else { dlv.msg = { tone: "bad", text: "Choose the delivery first, then scan what's in it." }; drawTake(); } return; }
@@ -2396,7 +2404,7 @@ async function takeSave(auto = false) {
   return saving.done;
 }
 async function takeSaveNow(auto) {
-  const item = takeItem, n = takeCount, mode = takeMode, loc = takeLoc.trim();
+  const item = takeItem, n = takeCount, mode = takeMode, loc = takeLoc.trim(), saveId = takeSaveId;
   const moveTo = takeMoved() ? loc : "";
   const action = saveAction({ mode, count: n, counted: takeCounted, moved: !!moveTo });
   if (action === "nothing") {
@@ -2410,7 +2418,7 @@ async function takeSaveNow(auto) {
       takeSession.unshift({ name: item.name, what: `Moved to ${moveTo} (stock not counted)`, time: hhmm() });
       takeItem = null; drawTake(); hideOverlay(); return true;
     }
-    const r = mode === "take" ? await S.saveCount(item, n) : mode === "add" ? await S.addStock(item, n) : await S.removeStock(item, n);
+    const r = mode === "take" ? await S.saveCount(item, n) : mode === "add" ? await S.addStock(item, n, saveId) : await S.removeStock(item, n, saveId);
     let moved = "";
     if (moveTo) {
       try { await S.setLocation(item.id, moveTo); moved = ` · moved to ${moveTo}`; } catch (e) { moved = ` · location not changed (${friendlyError(e)})`; }
@@ -2419,6 +2427,11 @@ async function takeSaveNow(auto) {
     takeSession.unshift({ name: item.name, what: `${MODE_TEXT[mode].name}: ${change}${moved}`, time: hhmm(),
       undo: r.oldQty === r.newQty ? null : { kind: "adjust", itemId: item.id, delta: r.newQty - r.oldQty, label: `${MODE_TEXT[mode].name} ${r.oldQty} \u2192 ${r.newQty}` } });
     takeItem = null; drawTake();
+    // An earlier try had saved (only its answer was lost), and the count was changed since
+    if (r.already !== undefined && Math.abs(r.already) !== n) {
+      overlay("Your first try did save", `${item.name}: ${Math.abs(r.already)} ${r.already < 0 ? "removed" : "added"}, not ${n}. Stock is now ${r.newQty}. Put the difference right with Stock take.`, true);
+      return false;
+    }
     overlay("Saved \u2713", `${item.name}: ${change}${moved}`, false, true);
     hideOverlaySoon(auto ? 700 : 1000);
     return true;
@@ -3297,7 +3310,8 @@ async function labelUnit(n, tablet, note = "") {
     if (r.done) {
       oData.loaded && loadOrders(false);
       const fin = () => { un.order = null; openOrders("done"); };
-      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length, false, photoChoice(o));
+      const photo = photoButton(o.number, fin, () => { $("#ovBtn").onclick = hideOverlay; });
+      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length, false, photo && { ...photo, closeLabel: "OK" });
       $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; fin(); };
       return;
     }

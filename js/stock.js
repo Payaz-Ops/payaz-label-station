@@ -463,18 +463,26 @@ export const stock = {
    * transaction that reads the latest quantity, updates it and writes the
    * movement, with the reason ending "(Old: x → New: y)".
    *   newQuantity: set the count (stock take)   or   change: +n / -n (add / remove stock)
+   *   saveId: the same one for every try at saving a change, so it can only count once. If an
+   *   earlier try did save, nothing is changed and the result says already: the change it made.
    */
-  async adjustStock(itemId, { newQuantity, change, reason, source = "scan" }) {
+  async adjustStock(itemId, { newQuantity, change, reason, source = "scan", saveId }) {
     init();
     if (!this.user) throw new Error("Sign in to the stock app first.");
     const itemRef = doc(db, "items", itemId);
     const now = new Date().toISOString();
-    const movId = rid("mov");
+    const movId = saveId || rid("mov");
     let result;
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(itemRef);
       if (!snap.exists()) throw new Error("That item isn't in the stock app any more.");
       const item = { id: snap.id, ...snap.data() };
+      const saved = saveId ? await tx.get(doc(db, "movements", movId)) : null;
+      if (saved && saved.exists()) {
+        const m = saved.data(), now = Number(item.quantity_on_hand) || 0, did = m.direction === "out" ? -m.quantity_delta : m.quantity_delta;
+        result = { item, oldQty: now - did, newQty: now, movement: null, already: did };
+        return;
+      }
       if (item.tracking_type === "serial") {
         const err = new Error(`${item.name} is tracked by serial number, so its count can't be changed here. Use Book in serials for new units; units come off stock when sent on an Order Label.`);
         err.code = "serial-locked";
@@ -515,8 +523,9 @@ export const stock = {
     });
   },
   /** Add or remove stock by scanning (same reason text as the stock app's scan modes). */
-  addStock(item, n) { return this.adjustStock(item.id, { change: n, reason: `Add Stock Scan Mode (+${n})` }); },
-  removeStock(item, n) { return this.adjustStock(item.id, { change: -n, reason: `Remove Stock Scan Mode (-${n})` }); },
+  newSaveId() { return rid("mov"); },
+  addStock(item, n, saveId) { return this.adjustStock(item.id, { saveId, change: n, reason: `Add Stock Scan Mode (+${n})` }); },
+  removeStock(item, n, saveId) { return this.adjustStock(item.id, { saveId, change: -n, reason: `Remove Stock Scan Mode (-${n})` }); },
 
   /** Save changes to an item's details (same as editing it in the stock app). */
   async updateItem(itemId, input) {
@@ -1287,7 +1296,7 @@ export const stock = {
   /* Deliveries: orders to suppliers, made in Payaz Stock (purchase_orders). */
   async supplierOrders() {
     init();
-    const s = await getDocs(query(collection(db, "purchase_orders"), where("status", "==", "ordered")));
+    const s = live(await getDocs(query(collection(db, "purchase_orders"), where("status", "==", "ordered"))));
     return s.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => (a.due || "9").localeCompare(b.due || "9"));
   },
   /** Inside a save, before it writes anything. items: what is arriving, which must be on the order. */
