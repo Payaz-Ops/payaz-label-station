@@ -60,7 +60,16 @@ async function newPin(pin) {
 const err = (code, message) => Object.assign(new Error(message), { code });
 /** Without internet a list comes back empty instead of failing: that must never be shown as
  *  "no stock" or "no orders". */
-const live = (snap) => { if (snap.metadata && snap.metadata.fromCache) throw err("offline", "Can't reach Payaz Stock. Check the internet connection."); return snap; };
+const OFFLINE = "Can't reach Payaz Stock. Check the internet connection.";
+const live = (snap) => { if (snap.metadata && snap.metadata.fromCache) throw err("offline", OFFLINE); return snap; };
+/** Save now, or fail. (A plain Firestore save without internet waits on the tablet with no
+ *  answer, and is lost if the app closes.) write: gets set / update / delete. */
+const saveNow = (write) => runTransaction(db, async (tx) => { write(tx); });
+/** fetch that gives up: on Wi-Fi with no internet it can otherwise hang for minutes. */
+function fetchSoon(url, opts, ms) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), ms);
+  return fetch(url, { ...opts, signal: stop.signal }).finally(() => clearTimeout(t));
+}
 
 /* Shared sign-in across tablets: the Payaz Stock server keeps everyone's PIN (as a
    hash) and, for a tablet a manager has connected, checks a PIN and returns a
@@ -76,12 +85,12 @@ const loadShared = () => loadJson(SHARED_KEY, []);
 async function server(path, body, idToken) {
   let r;
   try {
-    r = await fetch(`${SERVER}/api/tablet/${path}`, {
+    r = await fetchSoon(`${SERVER}/api/tablet/${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
       body: JSON.stringify(body || {}),
-    });
-  } catch (e) { throw err("offline", "Can't reach Payaz Stock. Check the internet connection."); }
+    }, 15000);
+  } catch (e) { throw err("offline", OFFLINE); }
   let j = {};
   try { j = await r.json(); } catch (e) {}
   if (!r.ok) throw err(j.code || `http-${r.status}`, j.error || `Payaz Stock didn't answer properly (${r.status}).`);
@@ -406,7 +415,7 @@ export const stock = {
   /** The latest record of just these items (a stock figure about to be shown or relied on). */
   async refreshItems(ids) {
     init();
-    const snaps = await Promise.all([...new Set(ids)].map((id) => getDoc(doc(db, "items", id))));
+    const snaps = await Promise.all([...new Set(ids)].map((id) => getDoc(doc(db, "items", id)).then(live)));
     for (const snap of snaps) {
       if (!snap.exists()) continue;
       const i = this.items.findIndex((x) => x.id === snap.id);
@@ -525,9 +534,7 @@ export const stock = {
       updated_at: new Date().toISOString(),
     };
     if (input.image_url !== undefined) changes.image_url = input.image_url || "";
-    const batch = writeBatch(db);
-    batch.update(doc(db, "items", itemId), changes);
-    await batch.commit();
+    await saveNow((tx) => tx.update(doc(db, "items", itemId), changes));
     const updated = { ...(current || { id: itemId }), ...changes };
     const i = this.items.findIndex((x) => x.id === itemId);
     if (i >= 0) this.items[i] = updated;
@@ -543,8 +550,10 @@ export const stock = {
     const problem = this.check(input);
     if (problem) throw new Error(problem);
     const now = new Date().toISOString();
-    const itemId = rid("itm");
-    const item = {
+    // The form keeps the same id when a save is tried again, so an item whose answer got lost
+    // isn't added twice
+    const itemId = input.id || rid("itm");
+    let item = {
       id: itemId,
       name: input.name.trim(),
       SKU: (input.SKU || "").trim() || this.suggestSku(),
@@ -571,10 +580,13 @@ export const stock = {
       user_id: this.user.uid, user_name: this.userName,
       reason: "Added from the Payaz Label Station", source: "manual",
     };
-    const batch = writeBatch(db);
-    batch.set(doc(db, "items", itemId), item);
-    batch.set(doc(db, "movements", movId), movement);
-    await batch.commit();
+    await runTransaction(db, async (tx) => {
+      const old = await tx.get(doc(db, "items", itemId));
+      if (old.exists()) { item = { ...old.data(), id: itemId }; return; }
+      tx.set(doc(db, "items", itemId), item);
+      tx.set(doc(db, "movements", movId), movement);
+    });
+    this.items = this.items.filter((x) => x.id !== itemId);
     this.items.push(item);
     this.items.sort((a, b) => (a.name || "").localeCompare(b.name || "", "en", { sensitivity: "base" }));
     if (!this.locations.includes(item.location)) this.locations = [...this.locations, item.location].sort();
@@ -594,7 +606,7 @@ export const stock = {
   /** The unit's record, or null if it was never booked in. */
   async lookupSerial(serial) {
     init();
-    const snap = await getDoc(doc(db, "serial_units", this.serialKey(serial)));
+    const snap = live(await getDoc(doc(db, "serial_units", this.serialKey(serial))));
     return snap.exists() ? snap.data() : null;
   },
 
@@ -697,12 +709,12 @@ export const stock = {
     if (!user) throw new Error("Sign in to the stock app first.");
     let r;
     try {
-      r = await fetch(`${SERVER}/api/orders/${path}`, {
+      r = await fetchSoon(`${SERVER}/api/orders/${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
         body: JSON.stringify(body),
-      });
-    } catch (e) { throw err("offline", "Can't reach Payaz Stock. Check the internet connection."); }
+      }, 30000);
+    } catch (e) { throw err("offline", OFFLINE); }
     let j = {};
     try { j = await r.json(); } catch (e) {}
     if (!r.ok) throw Object.assign(err(j.code || `http-${r.status}`, j.error || `Payaz Stock didn't answer properly (${r.status}).`), { serial: j.serial || "" });
@@ -742,7 +754,7 @@ export const stock = {
   /** Products on the shop (brought in on the website's Parts lists page). */
   async wooProducts() {
     init();
-    const snap = await getDocs(collection(db, "woo_products"));
+    const snap = live(await getDocs(collection(db, "woo_products")));
     return snap.docs.map((d) => d.data());
   },
   /** Undo Made (before the Order Label is printed): parts back into stock, order back to To make. */
@@ -766,7 +778,7 @@ export const stock = {
     init();
     const n = String(number || "").trim().toUpperCase();
     if (!n) return null;
-    const snap = await getDocs(query(collection(db, "web_orders"), where("number", "==", n)));
+    const snap = live(await getDocs(query(collection(db, "web_orders"), where("number", "==", n))));
     const o = snap.docs.map((d) => d.data()).filter((x) => Array.isArray(x.picked) && x.picked.length)
       .sort((a, b) => String((b.picked_by || {}).at || "").localeCompare(String((a.picked_by || {}).at || "")))[0];
     if (!o) return null;
@@ -775,7 +787,7 @@ export const stock = {
     for (const x of o.picked) { const it = itemOf(x.item_id); if (it && it.tracking_type === "serial") want.set(it.id, (want.get(it.id) || 0) + (Number(x.qty) || 0)); }
     for (const x of o.accounted_shelf || []) if (want.has(x.item_id)) want.set(x.item_id, want.get(x.item_id) - (Number(x.qty) || 0));
     if (![...want.values()].some((q) => q > 0)) return null;
-    const sent = await getDocs(query(collection(db, "serial_units"), where("order_number", "==", n)));
+    const sent = live(await getDocs(query(collection(db, "serial_units"), where("order_number", "==", n))));
     sent.docs.map((d) => d.data()).forEach((u) => { if (u.status === "dispatched" && want.has(u.item_id)) want.set(u.item_id, want.get(u.item_id) - 1); });
     const missing = [...want].filter(([, q]) => q > 0).map(([id, q]) => ({ item_id: id, name: (itemOf(id) || {}).name || "part", qty: q }));
     return missing.length ? { order: o, missing } : null;
@@ -785,21 +797,21 @@ export const stock = {
     init();
     const n = String(number || "").trim().toUpperCase();
     if (!n) return null;
-    const snap = await getDocs(query(collection(db, "web_orders"), where("number", "==", n)));
+    const snap = live(await getDocs(query(collection(db, "web_orders"), where("number", "==", n))));
     return snap.docs.map((d) => d.data()).find((o) => o.on_website && ["to_pick", "to_make"].includes(o.stage)) || null;
   },
   /** Website orders whose Order Label was printed today. */
   async ordersDoneToday() {
     init();
     const day = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
-    const snap = await getDocs(query(collection(db, "web_orders"), where("labelled_day", "==", day)));
+    const snap = live(await getDocs(query(collection(db, "web_orders"), where("labelled_day", "==", day))));
     return snap.docs.map((d) => d.data());
   },
 
   /** Every Order Label printed on any tablet. */
   async loadLabels() {
     init();
-    const snap = await getDocs(collection(db, "order_labels"));
+    const snap = live(await getDocs(collection(db, "order_labels")));
     return snap.docs.map((d) => d.data());
   },
 
@@ -809,13 +821,12 @@ export const stock = {
     init();
     if (!this.user) throw err("locked", "Sign in first.");
     const now = new Date().toISOString();
-    const batch = writeBatch(db);
-    batch.set(doc(db, "order_labels", e.id), {
+    const label = {
       id: e.id, order: e.order || "", sumup: e.sumup || "", tablet: e.tablet || "", printed_at: e.ts,
       printed_by_id: this.user.uid, printed_by_name: e.imported ? (e.by || "Earlier label (from a tablet's own log)") : e.by || this.userName,
       device: e.device || this.deviceName, ...(e.imported ? { imported: true } : {}), ...(e.kind ? { kind: e.kind } : {}), updated_at: now,
-    });
-    try { await batch.commit(); return "saved"; }
+    };
+    try { await saveNow((tx) => tx.set(doc(db, "order_labels", e.id), label)); return "saved"; }
     catch (x) {
       // Already saved (from this tablet earlier): changing a saved label isn't allowed
       if (x && x.code === "permission-denied" && (await getDoc(doc(db, "order_labels", e.id))).exists()) return "exists";
@@ -826,17 +837,14 @@ export const stock = {
   /** Managers: mark a label cancelled in the shared Log. */
   async cancelLabel(id) {
     init();
-    const now = new Date().toISOString(), batch = writeBatch(db);
-    batch.update(doc(db, "order_labels", id), { cancelled_at: now, cancelled_by_id: this.user.uid, cancelled_by_name: this.userName, updated_at: now });
-    await batch.commit();
+    const now = new Date().toISOString();
+    await saveNow((tx) => tx.update(doc(db, "order_labels", id), { cancelled_at: now, cancelled_by_id: this.user.uid, cancelled_by_name: this.userName, updated_at: now }));
   },
 
   /** Managers: take a label out of the shared Log (e.g. a test print). */
   async deleteLabel(id) {
     init();
-    const batch = writeBatch(db);
-    batch.delete(doc(db, "order_labels", id));
-    await batch.commit();
+    await saveNow((tx) => tx.delete(doc(db, "order_labels", id)));
   },
 
   /**
@@ -847,7 +855,7 @@ export const stock = {
   /** Everything that happened to a serial (booked in, sent, returned...), newest first. */
   async serialHistory(rawSerial) {
     init();
-    const snap = await getDocs(query(collection(db, "serial_events"), where("serial_key", "==", this.serialKey(rawSerial))));
+    const snap = live(await getDocs(query(collection(db, "serial_events"), where("serial_key", "==", this.serialKey(rawSerial)))));
     return snap.docs.map((d) => d.data()).sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
   },
   /** Undo a unit being sent: back in stock (+1). note: why (default "Order … cancelled"; Returns gives the reason). */
@@ -934,7 +942,7 @@ export const stock = {
   /** Serial units off site now, newest first (for the Off site list). */
   async offSiteUnits() {
     init();
-    const snap = await getDocs(query(collection(db, "serial_units"), where("status", "==", "off_site")));
+    const snap = live(await getDocs(query(collection(db, "serial_units"), where("status", "==", "off_site"))));
     return snap.docs.map((d) => d.data()).sort((a, b) => (b.off_site_at || "").localeCompare(a.off_site_at || ""));
   },
 
@@ -1102,7 +1110,7 @@ export const stock = {
     const key = this.serialKey(rawSerial);
     if (key.length < 6) return null;
     const pre = key.slice(0, 4);
-    const snap = await getDocs(query(collection(d, "serial_units"), where("serial_key", ">=", pre), where("serial_key", "<", pre + "\uf8ff"), limit(400)));
+    const snap = await getDocs(query(collection(d, "serial_units"), where("serial_key", ">=", pre), where("serial_key", "<", pre + "\uf8ff"), limit(400))).then(live);
     let best = 0, found = new Map();
     snap.forEach((d) => {
       const u = d.data();
@@ -1312,11 +1320,9 @@ export const stock = {
     const item = this.findByCode(code);
     if (item) return { item, unit: null };
     if (!this.user || this.normaliseSerial(code).length < 4) return null;
-    try {
-      const unit = await this.lookupSerial(code);
-      const product = unit && this.items.find((i) => i.id === unit.item_id);
-      return product ? { item: product, unit } : null;
-    } catch (e) { return null; }
+    const unit = await this.lookupSerial(code);
+    const product = unit && this.items.find((i) => i.id === unit.item_id);
+    return product ? { item: product, unit } : null;
   },
 
   /** Move a product to another location: the item plus a history entry
@@ -1351,7 +1357,7 @@ export const stock = {
       // Add it to the stock app's list of locations (best effort)
       try {
         const id = "loc_" + loc.toLowerCase().replace(/[^a-z0-9]/g, "_");
-        const b = writeBatch(db); b.set(doc(db, "locations", id), { id, name: loc, created_at: new Date().toISOString() }, { merge: true }); await b.commit();
+        saveNow((tx) => tx.set(doc(db, "locations", id), { id, name: loc, created_at: new Date().toISOString() }, { merge: true })).catch(() => {});
       } catch (e) {}
     }
     return moved;
@@ -1373,9 +1379,9 @@ export const stock = {
   async spotStatus() {
     init();
     const col = collection(db, "spot_checks");
-    const open = await getDocs(query(col, where("status", "in", ["requested", "counting", "deep"]), limit(1)));
+    const open = live(await getDocs(query(col, where("status", "in", ["requested", "counting", "deep"]), limit(1))));
     if (!open.empty) return { open: open.docs[0].data(), due: true };
-    const last = await getDocs(query(col, orderBy("created_at", "desc"), limit(1)));
+    const last = live(await getDocs(query(col, orderBy("created_at", "desc"), limit(1))));
     const lastAt = last.empty ? "" : last.docs[0].data().created_at || "";
     return { open: null, due: !lastAt || lastAt < this.lastScheduledDate().toISOString() };
   },
@@ -1419,9 +1425,7 @@ export const stock = {
       status: "counting", started_at: now, started_by_id: this.user.uid, started_by_name: this.userName,
       item_ids, deep_item_ids: [], results: {}, updated_at: now,
     };
-    const b = writeBatch(db);
-    if (requested) b.update(doc(db, "spot_checks", id), check); else b.set(doc(db, "spot_checks", id), check);
-    await b.commit();
+    await saveNow((tx) => (requested ? tx.update(doc(db, "spot_checks", id), check) : tx.set(doc(db, "spot_checks", id), check)));
     return check;
   },
 
@@ -1429,10 +1433,10 @@ export const stock = {
    *  serial-tracked item the serials in stock. */
   async spotExpected(itemId) {
     init();
-    const snap = await getDoc(doc(db, "items", itemId));
+    const snap = live(await getDoc(doc(db, "items", itemId)));
     const item = snap.exists() ? { id: snap.id, ...snap.data() } : this.items.find((i) => i.id === itemId);
     if (item && item.tracking_type === "serial") {
-      const q = await getDocs(query(collection(db, "serial_units"), where("item_id", "==", itemId), where("status", "==", "in_stock")));
+      const q = live(await getDocs(query(collection(db, "serial_units"), where("item_id", "==", itemId), where("status", "==", "in_stock"))));
       const serials = q.docs.map((d) => d.data().serial_number);
       return { item, expected: serials.length, serials };
     }
@@ -1443,7 +1447,7 @@ export const stock = {
    *  different boxes this time). */
   async lastSpotSample(itemId, excludeCheckId) {
     init();
-    const q = await getDocs(query(collection(db, "spot_checks"), orderBy("created_at", "desc"), limit(12)));
+    const q = live(await getDocs(query(collection(db, "spot_checks"), orderBy("created_at", "desc"), limit(12))));
     for (const d of q.docs) {
       const c = d.data();
       if (c.id === excludeCheckId) continue;
@@ -1456,10 +1460,11 @@ export const stock = {
   /** Saves one item's result on the check, and when it was last counted on the item. */
   async saveSpotResult(checkId, itemId, result) {
     init();
-    const b = writeBatch(db), now = new Date().toISOString();
-    b.update(doc(db, "spot_checks", checkId), { [`results.${itemId}`]: { ...result, at: now, by_id: this.user.uid, by_name: this.userName }, updated_at: now });
-    b.update(doc(db, "items", itemId), { last_counted_at: now, last_count_diff: result.diff || 0 });
-    await b.commit();
+    const now = new Date().toISOString();
+    await saveNow((tx) => {
+      tx.update(doc(db, "spot_checks", checkId), { [`results.${itemId}`]: { ...result, at: now, by_id: this.user.uid, by_name: this.userName }, updated_at: now });
+      tx.update(doc(db, "items", itemId), { last_counted_at: now, last_count_diff: result.diff || 0 });
+    });
   },
 
   /** Big difference: any serial-tracked item short, or over £bigValue, or bigItems or more items wrong. */
@@ -1477,17 +1482,15 @@ export const stock = {
   async addDeepCount(check) {
     const wrongLocs = Object.values(check.results).filter((x) => x.diff).map((x) => x.location);
     const deep = this.pickSpotItems(this.SPOT.deep, this.SPOT.minSerial, [...check.item_ids], wrongLocs);
-    const now = new Date().toISOString(), b = writeBatch(db);
-    b.update(doc(db, "spot_checks", check.id), { status: "deep", deep_item_ids: deep, updated_at: now });
-    await b.commit();
+    const now = new Date().toISOString();
+    await saveNow((tx) => tx.update(doc(db, "spot_checks", check.id), { status: "deep", deep_item_ids: deep, updated_at: now }));
     return { ...check, status: "deep", deep_item_ids: deep };
   },
 
   async finishSpotCheck(check) {
-    const sev = this.spotSeverity(check.results), now = new Date().toISOString(), b = writeBatch(db);
+    const sev = this.spotSeverity(check.results), now = new Date().toISOString();
     const summary = { counted: sev.counted, correct: sev.counted - sev.wrong, short: sev.short, over: sev.overCount, value_off: Math.round(sev.valueOff * 100) / 100 };
-    b.update(doc(db, "spot_checks", check.id), { status: "finished", finished_at: now, finished_by_name: this.userName, outcome: sev.outcome, over: sev.over, summary, updated_at: now });
-    await b.commit();
+    await saveNow((tx) => tx.update(doc(db, "spot_checks", check.id), { status: "finished", finished_at: now, finished_by_name: this.userName, outcome: sev.outcome, over: sev.over, summary, updated_at: now }));
     return { ...check, status: "finished", outcome: sev.outcome, over: sev.over, summary };
   },
 };

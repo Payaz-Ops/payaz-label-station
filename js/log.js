@@ -68,7 +68,7 @@ export function cancelLogEntry(id, by, when = new Date()) {
   return entries;
 }
 
-/** Warranty runs 12 months from the day the label was printed. */
+/** Warranty runs 12 months from the day the label was first printed. */
 export function warrantyDate(ts) {
   const d = new Date(ts);
   const w = new Date(d.getFullYear() + 1, d.getMonth(), d.getDate());
@@ -76,9 +76,28 @@ export function warrantyDate(ts) {
   return w;
 }
 
-export const logRow = (e) => ({
+/** When each label's warranty starts: { [entry id]: time }. Printing a replacement label for
+ *  the same unit (same order, and the same reader or tablet) doesn't start it again. */
+export function warrantyStarts(entries) {
+  const up = (v) => String(v || "").trim().toUpperCase();
+  const first = new Map(), out = {};
+  for (const e of [...entries].sort((a, b) => (a.ts || "").localeCompare(b.ts || ""))) {
+    const order = up(e.order), reader = up(e.sumup), tablet = up(e.tablet);
+    out[e.id] = e.ts;
+    if (!order || e.cancelled || e.kind === "custom") continue;
+    const seen = first.get(order) || [];
+    const was = seen.find((x) => (reader && x.reader === reader) || (tablet && x.tablet === tablet) || (!reader && !tablet && !x.reader && !x.tablet));
+    if (was) out[e.id] = was.start;
+    seen.push({ reader, tablet, start: out[e.id] });
+    first.set(order, seen);
+  }
+  return out;
+}
+
+/** start: when its warranty starts, if that isn't when this label was printed (a reprint). */
+export const logRow = (e, start = e.ts) => ({
   order: e.order, date: formatDate(new Date(e.ts)), sumup: e.sumup, tablet: e.tablet, by: e.by || "", device: e.device || "",
-  warranty: formatDate(warrantyDate(e.ts)), expired: warrantyDate(e.ts) < new Date(new Date().toDateString()),
+  warranty: formatDate(warrantyDate(start)), expired: warrantyDate(start) < new Date(new Date().toDateString()),
   cancelled: e.cancelled ? `${formatDate(new Date(e.cancelled))}${e.cancelledBy ? ` by ${e.cancelledBy}` : ""}` : "",
   custom: e.kind === "custom",
 });
@@ -93,8 +112,9 @@ const cell = (v) => {
 
 export function toCsv(entries = loadLog()) {
   const lines = [HEADERS.map(cell).join(",")];
+  const starts = warrantyStarts(entries);
   for (const e of entries) {
-    const r = logRow(e);
+    const r = logRow(e, starts[e.id]);
     lines.push([r.order, r.date, r.sumup, r.tablet, r.cancelled ? "" : r.custom ? "Custom label" : r.warranty, r.cancelled, r.by, r.device].map(cell).join(","));
   }
   return "﻿" + lines.join("\r\n") + "\r\n"; // BOM so Excel reads it as UTF-8
