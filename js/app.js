@@ -561,6 +561,7 @@ async function sendUnsaved() {
         if (!pick && order.stage === "to_label") { dropUnsaved(x.id); continue; } // already made
         const theirs = (pick ? order.picked : order.steps_done) || [], mine = canSend(x, theirs);
         await withTimeout(pick ? S.savePick(x.id, mine ? x.list : theirs, { pause: true }) : S.saveMake(x.id, mine ? x.list : theirs, { pause: true }), 20000);
+        if (pick) S.loadedAt = 0; // parts have come off stock: load the new counts
         if (mine) unsavedSent(x.id, x.kind, x.list);
         else { dropUnsaved(x.id); queueNote(`Order ${x.number}: someone else has carried on with it since, so this tablet's own list (${workText(x)} without internet) wasn't used. Check the tray against the order.`); }
       } catch (e) {
@@ -900,7 +901,7 @@ $("#printBtn").onclick = async () => {
     try { live = await Promise.race([S.liveOrderByNumber(vals.order), new Promise((r) => setTimeout(() => r(null), 4000))]); } catch (e) {}
     if (live) {
       const where = live.stage === "to_make" ? "To make" : live.on_hold ? "On hold" : "To pick";
-      return overlay(`Order ${live.number} is on the Orders list (${where})`, `${live.customer || ""}\nPrinting its label marks it done and takes it off the list, so it isn't made twice.${live.stage === "to_pick" || !live.parts_used ? "\nIts parts (other than the reader and tablet) won't come off stock: use Production for those, as before." : ""}`,
+      return overlay(`Order ${live.number} is on the Orders list (${where})`, `${live.customer || ""}\nPrinting its label marks it done and takes it off the list, so it isn't made twice.${live.stage === "to_pick" || !(live.parts_off || live.parts_used) ? "\nParts that haven't been picked on the tablet (other than the reader and tablet) won't come off stock: use Production for those, as before." : ""}`,
         false, false, { label: "Print and mark done", closeLabel: "Cancel", run: () => gapCheck() });
     }
   }
@@ -2637,8 +2638,8 @@ face.load().then((f) => document.fonts.add(f)).catch(() => {}).finally(() => { i
    The parts to pick come from the parts lists set on the website (Website orders >
    Parts lists). Picking only counts the parts (which tablet or card reader goes
    with which order is decided when its Order Label is printed in the make room) and
-   moves the order to "To make". Stock doesn't change. Orders can be picked one at a
-   time, or together from the combined pick list. */
+   moves the order to "To make". Payaz Stock takes the parts off stock as they're picked
+   (order.parts_off says what has come off). Orders can be picked one at a time, or together from the combined pick list. */
 let oData = { orders: [], recipes: {}, loaded: false, at: 0, failed: false, doneFailed: false }, oTab = "to_pick", oBusy = false, oTimer = null;
 const PICK_STALE = 20 * 60000;
 const ICONS = [[/card reader/i, "\u{1F4B3}"], [/tablet|lenovo|tab /i, "\u{1F4F1}"], [/box/i, "\u{1F4E6}"], [/lead|cable|plug|charg/i, "\u{1F50C}"], [/screw|washer|insert/i, "\u{1F529}"], [/security|lock/i, "\u{1F512}"], [/sim/i, "\u{1F4F6}"], [/tape|glue/i, "\u{1F9F7}"]];
@@ -2862,7 +2863,7 @@ $("#mkDone").onclick = () => {
   if (!o || $("#mkDone").disabled) return;
   const parts = Object.entries(sumByItem(o.picked || [])).filter(([id]) => !(itemOf(id) && itemOf(id).tracking_type === "serial"));
   const list = parts.map(([id, q]) => `${q} × ${(itemOf(id) || { name: "deleted item" }).name}`).join(", ");
-  overlay(`Mark #${o.number} as made?`, `${list ? `This takes these parts off stock: ${list}.\n` : ""}Tablets and card readers come off stock when you print the Order Label${isMultiUnit(o) ? "s (one per unit)" : ""} next.${isMultiUnit(o) && (o.units || []).filter((u) => u.reader).length < unitPlan(o).total ? `\n\nNot every reader has a unit tag yet: tag them first (Tag readers), or untagged units can't be labelled.` : ""}`, false, false, { label: "Made ✓", closeLabel: "Not yet", run: async () => {
+  overlay(`Mark #${o.number} as made?`, `${list && !o.parts_off ? `This takes these parts off stock: ${list}.\n` : ""}Tablets and card readers come off stock when you print the Order Label${isMultiUnit(o) ? "s (one per unit)" : ""} next.${isMultiUnit(o) && (o.units || []).filter((u) => u.reader).length < unitPlan(o).total ? `\n\nNot every reader has a unit tag yet: tag them first (Tag readers), or untagged units can't be labelled.` : ""}`, false, false, { label: "Made ✓", closeLabel: "Not yet", run: async () => {
     overlay("Saving…", "", false, true);
     try {
       await saveMakeNow({}, o).catch(() => {});
@@ -2909,17 +2910,18 @@ function markDoneFlow(o) {
     } catch (e) { overlay("Couldn't mark it done", friendlyError(e), true); }
   } });
 }
-/** Undo Made: the parts go back into stock and the order goes back to To make (before its label is printed). */
+/** Undo Made: the order goes back to To make (before its label is printed). Its parts came off
+ *  stock when picked and stay with it; an order made before that was so gets them back. */
 function undoMadeFlow(o) {
   const parts = Object.entries(sumByItem(o.picked || [])).filter(([id]) => !(itemOf(id) && itemOf(id).tracking_type === "serial"));
   const list = parts.map(([id, q]) => `${q} × ${(itemOf(id) || { name: "deleted item" }).name}`).join(", ");
-  overlay(`Undo Made for #${o.number}?`, `${list ? `The parts go back into stock: ${list}.\n` : ""}The order goes back to To make, with its ticked steps kept.`, true, false, { label: "Undo Made", closeLabel: "Keep it made", run: async () => {
+  overlay(`Undo Made for #${o.number}?`, `${list && !o.parts_off ? `The parts go back into stock: ${list}.\n` : ""}The order goes back to To make, with its ticked steps kept.${list && o.parts_off ? " Keep its parts with it." : ""}`, true, false, { label: "Undo Made", closeLabel: "Keep it made", run: async () => {
     overlay("Undoing…", "", false, true);
     try {
       await S.undoMade(o.id);
       vals.order = ""; vals.sumup = ""; vals.tablet = ""; Object.keys(serialInfo).forEach((k) => (serialInfo[k] = null));
       openOrders("to_make"); loadOrders(false);
-      overlay(`Made undone for #${o.number} ✓`, "Its parts are back in stock and it's on the To make list again.");
+      overlay(`Made undone for #${o.number} ✓`, o.parts_off ? "It's on the To make list again. Keep its parts with it." : "Its parts are back in stock and it's on the To make list again.");
     } catch (e) { overlay("Couldn't undo Made", friendlyError(e), true); }
   } });
 }
@@ -3160,6 +3162,8 @@ async function openPick(o, takeOver = false) {
   drawPick(); drawQueue();
   if (mine) queuePickSave();
 }
+/** How many more of a part this order needs from the shelf (what was picked before has already come off stock). */
+const stillNeeded = (id) => pk.rows.filter((x) => x.item_id === id).reduce((n, x) => n + x.qty, 0) - (((pk.order.parts_off || {})[id] || {}).want || 0);
 const rowDone = (row) => pk.picked.filter((x) => x.key === row.key).reduce((n, x) => n + x.qty, 0);
 const rowLeft = (row) => Math.max(0, row.qty - rowDone(row));
 function drawPick() {
@@ -3174,7 +3178,7 @@ function drawPick() {
     const it = row.item, d = rowDone(row), full = d >= row.qty, serial = it && it.tracking_type === "serial";
     const have = it ? onSite(it) : 0;
     const how = !it ? `<span class="short">This item has been deleted from Payaz Stock. Tell a manager.</span>`
-      : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "tap ✓ (serial is scanned at Make)" : "scan the barcode, or tap ✓"}${!full && have < row.qty ? ` · <span class="short">only ${have} on site</span>` : ""}`;
+      : `${it.location ? `Shelf <span class="o-loc">${esc(it.location)}</span> · ` : ""}${serial ? "tap ✓ (serial is scanned at Make)" : "scan the barcode, or tap ✓"}${!full && have < stillNeeded(row.item_id) ? ` · <span class="short">only ${have} on site</span>` : ""}`;
     return `<button class="o-part ${full ? "got" : i === next ? "next" : ""}" data-row="${i}"><div class="ic">${partIcon(it)}</div><div style="min-width:0">` +
       `<div class="why">${esc(row.why)}</div><div class="nm">${esc(it ? it.name : "Deleted item")}</div><div class="how">${how}</div></div>` +
       `<div class="o-qty">${Math.min(d, row.qty)} / ${row.qty}<small>${full ? "picked ✓" : "to pick"}</small></div></button>`;
@@ -3246,9 +3250,11 @@ async function savePickNow(opts, o = pk.order) {
   const run = async () => {
     const here = () => pk.order === o;
     try {
-      await S.savePick(o.id, picked, opts);
+      const r = await S.savePick(o.id, picked, opts);
       unsavedSent(o.id, "pick", picked);
+      if (opts.finish || opts.pause) S.loadedAt = 0; // parts have come off stock: load the new counts
       if (here()) { pk.base = picked; pk.unsaved = false; drawPick(); }
+      return r;
     } catch (e) {
       if (isNetworkError(e)) { if (here()) { pk.unsaved = true; drawPick(); } }
       else if (here()) setPickMsg("bad", "That part wasn't saved.", friendlyError(e));
@@ -3263,9 +3269,10 @@ $("#pkDone").onclick = async () => {
   if (!o || $("#pkDone").disabled) return;
   overlay("Saving…", "", false, true);
   try {
-    await savePickNow({ finish: true });
+    const r = await savePickNow({ finish: true });
     pk.order = null;
-    overlay(`Order #${o.number} picked ✓`, "It's now on the To make list on both tablets. Take the tray to the make area.");
+    const short = (r && r.short) || [];
+    overlay(`Order #${o.number} picked ✓`, `It's now on the To make list on both tablets. Take the tray to the make area.${short.length ? `\n\nPayaz Stock's count was too low for: ${short.join("; ")}. Tell a manager so it can be counted.` : ""}`);
     loadOrders(false); openOrders("to_pick");
   } catch (e) {
     overlay("Couldn't finish picking", friendlyError(e), true);
@@ -3464,11 +3471,13 @@ $("#btDone").onclick = () => {
     try {
       const r = await S.batchPick(send.map(({ o, plan }) => ({ orderId: o.id, picked: plan.parts.map((x) => ({ key: x.key, item_id: x.item_id, qty: x.qty, at })) })));
       try { localStorage.removeItem(BT_KEY); } catch (e) {}
+      S.loadedAt = 0; // parts have come off stock: load the new counts
       bt = { ids: [], counts: {}, seen: [], msg: null, started: "" };
       const skipped = (r.skipped || []).map((x) => `#${x.number}: ${x.reason}`);
       openOrders("to_pick");
       overlay(`${r.moved.length} order${r.moved.length === 1 ? "" : "s"} sent to Make ✓`,
-        [r.moved.length ? `They're on the To make list on both tablets: ${r.moved.join(", ")}.` : "", skipped.length ? `Not sent: ${skipped.join("; ")}. Put their parts back.` : "", extra.length ? `Put back on the shelf: ${extra.join(", ")}.` : ""].filter(Boolean).join("\n"), !!skipped.length);
+        [r.moved.length ? `They're on the To make list on both tablets: ${r.moved.join(", ")}.` : "", skipped.length ? `Not sent: ${skipped.join("; ")}. Put their parts back.` : "", extra.length ? `Put back on the shelf: ${extra.join(", ")}.` : "",
+          r.short && r.short.length ? `Payaz Stock's count was too low for: ${r.short.join("; ")}. Tell a manager so it can be counted.` : ""].filter(Boolean).join("\n"), !!skipped.length);
     } catch (e) { overlay("Couldn't save the pick list", `${friendlyError(e)}\nYour counts are kept: try again.`, true); }
   } });
 };
