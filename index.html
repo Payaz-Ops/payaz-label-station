@@ -219,8 +219,6 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 #sheet .head { display: flex; gap: 14px; align-items: center; }
 .seg button { flex: 1; background: #eef2f6; padding: 10px; font-weight: 700; border: 3px solid transparent; }
 .seg button.on { border-color: var(--teal); background: #e3f6f7; }
-#takeModes { flex-wrap: wrap; }
-#takeModes button { flex: 1 0 auto; }
 .withbtn { display: flex; gap: 8px; }
 .withbtn .inp { flex: 1; min-width: 0; }
 .withbtn button { background: #eef2f6; font-weight: 700; padding: 0 14px; white-space: nowrap; }
@@ -241,7 +239,13 @@ input, select, textarea { font: inherit; color: var(--ink); user-select: text; -
 #takeMain { flex: 1; gap: 14px; min-height: 0; }
 .takeleft { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .takeright { width: 34%; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-.modes button { font-size: 18px; padding: 14px 8px; }
+.jobbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.jobbar b { font-size: 26px; font-weight: 800; }
+.jobs { flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-auto-rows: 1fr; gap: 12px; min-height: 0; overflow-y: auto; }
+.jobs button { min-height: 92px; padding: 14px 18px; text-align: left; background: #F0F9FA; border: 1px solid #B9DDE2; border-radius: 6px; }
+.jobs b { display: block; font-size: 24px; font-weight: 800; }
+.jobs small { display: block; margin-top: 4px; font-size: 17px; font-weight: 500; color: var(--muted); }
+.jobs button:last-child:nth-child(odd) { grid-column: span 2; }
 .takecard { flex: 1; background: var(--card); border-radius: var(--r); padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
 .takecard .scanwait { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; }
 .takecard h2 { margin: 0; font-size: 26px; font-weight: 900; }
@@ -628,17 +632,17 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 </section>
 
 <section id="home" class="screen">
-  <button class="big orders" id="goOrders"><div class="ocounts"><span><b id="hoPick">–</b>to pick</span><span><b id="hoMake">–</b>to make</span></div>Orders<small>Website orders: pick, make, label</small></button>
-  <button class="big log"    id="goLog">Log<small>Every order label printed, with warranty dates</small></button>
-  <button class="big stockx" id="goStock">Stock<small>Stock take, add or remove stock by scanning</small></button>
-  <button class="big stockl" id="goStockLabel">Stock Label<small>Shelf labels for your stock items</small></button>
-  <button class="big order"  data-go="order">Order Label<small>Order number, card reader and tablet</small></button>
-  <button class="big damage" id="goDamage">Damage<small>Log damaged items and print the damage box label</small></button>
+  <button class="big orders" id="goOrders"><div class="ocounts"><span><b id="hoPick">–</b>to pick</span><span><b id="hoMake">–</b>to make</span></div>Orders<small>Pick, make and label every order</small></button>
+  <button class="big stockx" id="goStock">Stock<small>Count, add or remove stock, and book in deliveries</small></button>
+  <button class="big order"  data-go="order">Order Label<small>Print one by hand: order number, card reader and tablet</small></button>
   <button class="big prod" id="goProd">Production<small>Build kits like a Giving Station: takes their parts off stock</small></button>
-  <button class="big check mini" id="goCheck">Checklist<small>Parts checklist labels for product boxes (50 &times; 80 mm)</small></button>
-  <button class="big custom mini" data-go="custom">Custom Label<small>Type any name or number, scan a product: it comes off stock</small></button>
+  <button class="big ret" id="goRet">Returns<small>Book in a unit that's come back and print a Returned label</small></button>
+  <button class="big damage" id="goDamage">Damage<small>Log damaged items and print the damage box label</small></button>
+  <button class="big stockl" id="goStockLabel">Stock Label<small>Shelf labels for your stock items</small></button>
   <button class="big look mini" id="goLook">Look up<small>Scan a serial or order: where it is, its history and warranty</small></button>
-  <button class="big ret mini" id="goRet">Returns<small>Book in a unit that's come back and print a Returned label</small></button>
+  <button class="big log mini" id="goLog">Label log<small>Every order label printed, with warranty dates</small></button>
+  <button class="big custom mini" data-go="custom">Custom Label<small>Type any name or number, scan a product: it comes off stock</small></button>
+  <button class="big check mini" id="goCheck">Checklist<small>Parts checklist labels for product boxes (50 &times; 80 mm)</small></button>
 </section>
 
 <section id="check" class="screen" style="gap:18px">
@@ -732,7 +736,7 @@ header .icon-btn { background: rgba(255,255,255,.07); border: 1px solid rgba(255
 <section id="stock" class="screen">
   <div id="takeMain" style="display:none">
     <div class="takeleft">
-      <div class="seg modes" id="takeModes"><button data-m="take" class="on">Stock take</button><button data-m="add">Add stock</button><button data-m="remove">Remove stock</button><button data-m="delivery">Delivery</button><button data-m="bookin">Book in serials</button><button data-m="spot">Spot check</button><button data-m="offsite" id="modeOffsite" style="display:none">Off site</button></div>
+      <div class="jobbar" id="takeJob" style="display:none"><b id="takeJobName"></b><button class="chip" id="takeJobChange">Change job</button></div>
       <div class="takecard" id="takeCard"></div>
     </div>
     <div class="takeright">
