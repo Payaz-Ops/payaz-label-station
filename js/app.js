@@ -5,6 +5,7 @@ import { APP_VERSION } from "./version.js";
 import { planOrder } from "./orders.js";
 import { scanQueue, startCount, saveAction } from "./count.js";
 import { unsavedAll, unsavedFor, keepUnsaved, unsavedSent, dropUnsaved, canSend } from "./unsaved.js";
+import { toCome, isLate, notCounted } from "./delivery.js";
 import { looksLikeProductBarcode, serialProblem } from "./serials.js";
 import { stock as realStock, friendlyError as realFriendly, DAMAGE_REASONS, offSite, onSite, OFF_SITE_REASONS, DUE_REASONS, dueText, isOverdue, bringBackItems } from "./stock.js";
 // (automated tests can swap in a pretend stock app)
@@ -253,9 +254,10 @@ function nextUnit(values) {
 /** Last unit printed: go home, unless they tap to do another unit for the same order. */
 function offerAnother(values, sub) {
   const back = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; if ($("#edit").classList.contains("on")) home(); };
-  const t = setTimeout(back, 4000);
+  const photo = photoButton(ouKey(values.order), back, () => clearTimeout(t));
+  const t = setTimeout(back, photo ? 7000 : 4000);
   overlay("Printed ✓", sub, false, false, { label: `+ Another unit for ${ouKey(values.order)}`, closeLabel: "Done",
-    run: () => { clearTimeout(t); ou.qty = ou.done + 1; nextUnit(values); } });
+    run: () => { clearTimeout(t); ou.qty = ou.done + 1; nextUnit(values); }, second: photo });
   $("#ovBtn").onclick = () => { clearTimeout(t); back(); };
 }
 function openMode(m) {
@@ -541,7 +543,7 @@ let pk = { order: null, rows: [], picked: [], base: [], seen: [], msg: null, sav
 let mk = { order: null, steps: [], done: [], base: [], msg: null, saveTimer: null, saving: null, unsaved: false };
 const openWork = (x) => { const o = x.kind === "pick" ? pk.order : mk.order; return !!o && o.id === x.id; };
 const unsavedWaiting = () => unsavedAll().filter((x) => !openWork(x));
-const waitingCount = () => queueLoad().length + unsavedWaiting().length;
+const waitingCount = () => queueLoad().length + unsavedWaiting().length + photosLoad().length;
 const workText = (x) => (x.kind === "pick" ? `${x.list.length} part${x.list.length === 1 ? "" : "s"} picked` : `${x.list.length} build step${x.list.length === 1 ? "" : "s"} ticked`);
 let unsavedBusy = false;
 /** Send the picking and build steps kept on this tablet, now that there may be internet. */
@@ -574,7 +576,48 @@ async function sendUnsaved() {
     }
   } finally { unsavedBusy = false; drawQueue(); }
 }
-const sendWaiting = () => Promise.all([queueSend(), sendUnsaved()]);
+const sendWaiting = () => Promise.all([queueSend(), sendUnsaved(), photosSend()]);
+// Photos of packed orders: kept on the tablet until Payaz Stock has them
+const PHOTO_KEY = "payaz-photo-queue";
+const photosLoad = () => { try { return JSON.parse(localStorage.getItem(PHOTO_KEY)) || []; } catch (e) { return []; } };
+/** False if this tablet has no room left for it */
+function photosSave(list) { try { localStorage.setItem(PHOTO_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } finally { drawQueue(); } }
+let photosBusy = false, photoError = "";
+async function photosSend() {
+  if (photosBusy || !S.person || !navigator.onLine) return;
+  photosBusy = true;
+  try {
+    for (const x of photosLoad()) {
+      try { await withTimeout(S.orderPhoto(x.order, x.id, x.image, x.personId), 40000); }
+      catch (e) {
+        if (isNetworkError(e)) break; // try again later
+        photoError = friendlyError(e);
+        queueNote(`Order ${x.order}: its photo wasn't kept. ${photoError}`);
+      }
+      photosSave(photosLoad().filter((y) => y.id !== x.id));
+    }
+  } finally { photosBusy = false; }
+}
+/** Take a photo of a packed order (never required): saved here first, then sent. */
+async function photoOfOrder(order, then = () => {}) {
+  const personId = S.person && S.person.id;
+  let picture = "";
+  try { picture = await takePicture(`Order ${order}`); if (picture) picture = await shrinkPhoto(picture, 1200, 0.7); }
+  catch (e) { overlay("Camera not available", (e && e.message) || "", true); return then(); }
+  if (!picture) return then();
+  const id = `ph_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  if (!photosSave([...photosLoad(), { id, order, image: picture, personId, at: new Date().toISOString() }])) { overlay("No room for the photo", "Other photos are still waiting for the internet. Nothing else is affected.", true); return then(); }
+  then();
+  overlay("Saving the photo\u2026", "", false, true);
+  photoError = "";
+  await photosSend();
+  const waiting = photosLoad().some((x) => x.id === id);
+  if (!waiting && photoError) return overlay("The photo wasn't kept", photoError, true);
+  overlay(waiting ? "Photo kept on this tablet" : "Photo saved \u2713", waiting ? "It'll be sent by itself when the internet is back." : `Order ${order}. It's in Payaz Stock.`, false, false, { label: "Take another", closeLabel: "Done", run: () => photoOfOrder(order) });
+  hideOverlaySoon(5000);
+}
+const photoButton = (order, then, before = () => {}) => (S.photosReady ? { label: "Add a photo", run: () => { before(); photoOfOrder(order, then); } } : null);
+S.watch((u) => { if (u && S.canPhoto) S.canPhoto(); });
 let queueBusy = false;
 async function queueSend() {
   if (queueBusy || !queueLoad().length || !navigator.onLine) return;
@@ -617,8 +660,8 @@ function drawQueue() {
   btn.textContent = n ? `\u23f3 ${n} waiting to send` : `\u26a0 ${queueNotes.length} to check`;
 }
 $("#queueBtn").onclick = async () => {
-  const q = [...queueLoad(), ...unsavedWaiting()];
-  const list = q.map((x) => `${x.list ? `Order ${x.number}: ${workText(x)}` : queueText(x)} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
+  const q = [...queueLoad(), ...unsavedWaiting(), ...photosLoad()];
+  const list = q.map((x) => `${x.image ? `Order ${x.order}: photo` : x.list ? `Order ${x.number}: ${workText(x)}` : queueText(x)} (${new Date(x.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })})`);
   overlay(q.length ? `${q.length} waiting to send to Payaz Stock` : "Sent, but check these",
     [...list, ...(q.length ? ["", "They'll be sent automatically when the internet is back. No need to print again."] : []), ...queueNotes].join("\n"),
     !q.length, false, q.length ? { label: "Try now", run: () => sendWaiting() } : null);
@@ -1800,6 +1843,7 @@ const MODE_TEXT = {
   remove: { name: "Remove stock", counter: "REMOVING", hint: "Scan each unit you're taking out of stock." },
   spot: { name: "Spot check", hint: "" },
   offsite: { name: "Off site", hint: "" },
+  delivery: { name: "Delivery", hint: "" },
   bookin: { name: "Book in serials", hint: "Scan the product barcode (or its shelf label), or tap Find an item. Then scan the serial number on each unit." },
 };
 const recorded = (i) => onSite(i); // what should be on the shelves (stock kept off site isn't)
@@ -1816,6 +1860,7 @@ function drawTake() {
   if (takeMode === "offsite") drawOffSite(card);
   else if (takeMode === "damage") drawDamage(card);
   else if (takeMode === "spot") drawSpot(card);
+  else if (takeMode === "delivery") drawDelivery(card);
   else if (takeMode === "bookin" && bookItem) drawBookIn(card);
   else if (!takeItem) {
     card.innerHTML = `<div class="scanwait"><div class="beam"></div><h2>Scan an item or its shelf label</h2>
@@ -1855,6 +1900,7 @@ async function undoEntry(x) {
     if (x.undo.kind === "serial") {
       const r = await S.undoBookIn(x.undo.serial);
       x.what = `Undone: taken back out${r.newQty !== null ? ` (stock now ${r.newQty})` : ""}`;
+      if (dlv.order && r.unit.received_order_id === dlv.order.id) dlv.order = { ...dlv.order, lines: dlv.order.lines.map((l) => (l.item_id === r.unit.item_id ? { ...l, received: Math.max(0, l.received - 1) } : l)) };
     } else {
       const r = await S.adjustStock(x.undo.itemId, { change: -x.undo.delta, reason: `Undo: ${x.undo.label} (scanned by mistake)` });
       x.what = `Undone: back to ${r.newQty}`;
@@ -1882,6 +1928,7 @@ function takeStart(item, scanned = false, resumeAt = null) {
   if (takeMode === "bookin") { bookStart(item); return; }
   if (takeMode === "damage") { dmgStart(item); return; }
   if (takeMode === "offsite") { offStart(item); return; }
+  if (takeMode === "delivery") { dlvItem(item, scanned); return; }
   if (item && item.tracking_type === "serial") {
     // Serial-tracked: the count is locked, units are booked in one by one
     overlay(`${item.name} is tracked by serial number`, "Its stock count can't be changed here. Book new units in by their serial numbers; they come off stock when sent on an Order Label.", false, false,
@@ -1987,6 +2034,128 @@ function bookScan(code, typed = false) {
       bookNote("bad", `<b>${esc(serial)}</b> wasn't saved: ${esc(friendlyError(e))}`, serial, "Not saved: " + friendlyError(e));
     }
   });
+}
+
+/* ---------- deliveries: counted in against the supplier order made in Payaz Stock ---------- */
+// Choose the order, then scan what's in the box. Products counted by quantity add up until
+// SAVE; a tablet or card reader is booked in as soon as its serial is scanned.
+const dlvFresh = () => ({ orders: null, failed: "", order: null, counts: {}, item: "", msg: null, saveId: "" });
+let dlv = dlvFresh(), dlvQueue = Promise.resolve();
+const dlvCount = () => Object.values(dlv.counts).reduce((a, n) => a + n, 0);
+const dlvSerial = (id) => (S.items.find((i) => i.id === id) || {}).tracking_type === "serial";
+const dlvDue = (o) => (o.due ? `${isLate(o, isoDay(new Date())) ? "LATE \u00b7 was due" : "due"} ${shortDate(o.due)}` : "no date given");
+function dlvLoad() {
+  const mine = dlv;
+  S.supplierOrders().then((l) => { mine.orders = l; mine.failed = ""; }, (e) => { mine.orders = []; mine.failed = friendlyError(e); })
+    .then(() => { if (dlv === mine && takeMode === "delivery" && $("#takeMain").style.display !== "none") drawTake(); });
+}
+function dlvOpen(o) {
+  const serials = o.lines.filter((l) => dlvSerial(l.item_id));
+  dlv = { ...dlvFresh(), orders: dlv.orders, order: o, saveId: dlvNewId(), item: serials.length === 1 && o.lines.length === 1 ? serials[0].item_id : "" };
+  drawTake(); poke();
+}
+const dlvNewId = () => `rcv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+function dlvSet(id, n) { dlv.counts = { ...dlv.counts, [id]: Math.max(0, Math.min(99999, n)) }; if (!dlv.counts[id]) delete dlv.counts[id]; }
+function drawDelivery(card) {
+  const o = dlv.order, msg = dlv.msg ? `<div class="bookmsg ${dlv.msg.tone}">${dlv.msg.text}</div>` : "";
+  if (!o) {
+    if (dlv.orders === null) { dlv.orders = undefined; dlvLoad(); }
+    card.innerHTML = `<h2>Which delivery is it?</h2>${msg}<div class="dlvlist">${!dlv.orders ? "Loading\u2026"
+      : dlv.failed ? `<div class="bookmsg bad">Couldn't load the supplier orders: ${esc(dlv.failed)}</div><button class="chip" id="dlvRetry">Try again</button>`
+      : dlv.orders.map((x, i) => `<button class="dlvorder" data-dlv="${i}">${esc(x.supplier)} \u00b7 ${esc(x.number)}<small class="${isLate(x, isoDay(new Date())) ? "late" : ""}">${esc(dlvDue(x))}</small><small>${esc(x.lines.filter(toCome).map((l) => `${toCome(l)} \u00d7 ${l.name}`).join(", "))}</small></button>`).join("")
+        || `<div class="bookmsg">Nothing is on order. For stock that isn't on a supplier order, use Add stock or Book in serials.</div>`}</div>`;
+    card.querySelectorAll("[data-dlv]").forEach((b) => (b.onclick = () => dlvOpen(dlv.orders[+b.dataset.dlv])));
+    if ($("#dlvRetry")) $("#dlvRetry").onclick = () => { dlv = dlvFresh(); drawTake(); };
+    return;
+  }
+  const n = dlvCount();
+  card.innerHTML = `<h2>${esc(o.supplier)} \u00b7 ${esc(o.number)}</h2>
+    ${msg || `<div class="bookmsg">Scan each thing in the box. For a tablet or card reader, scan the product barcode or tap it here first, then its serial number.</div>`}
+    <div class="dlvlist">${o.lines.map((l) => {
+      const serial = dlvSerial(l.item_id), c = dlv.counts[l.item_id] || 0, left = toCome(l) - c;
+      return `<div class="dlvline${dlv.item === l.item_id ? " on" : ""}${!toCome(l) ? " done" : ""}"><div>${esc(l.name)}<small>${l.received} of ${l.qty} arrived${c ? `, ${c} counted now` : ""}${left > 0 ? ` \u00b7 ${left} to come` : left < 0 ? ` \u00b7 ${-left} more than ordered` : ""}</small></div>` +
+        (serial ? `<button data-ser="${esc(l.item_id)}" style="padding:0 14px;font-size:16px">${dlv.item === l.item_id ? "Scan serials" : "Choose"}</button>`
+          : `<button data-less="${esc(l.item_id)}" aria-label="One less">&minus;</button><button data-num="${esc(l.item_id)}" aria-label="Type how many">${c}</button><button data-more="${esc(l.item_id)}" aria-label="One more">+</button>`) + `</div>`;
+    }).join("")}</div>
+    <div class="takebtns"><button class="ghost" id="dlvBack" style="min-height:66px">${n ? "Cancel" : "Other delivery"}</button><button class="ghost cam" id="dlvCam">&#128247; Camera</button>` +
+    (dlv.item && dlvSerial(dlv.item) ? `<button class="ghost" id="dlvType">&#9000; Type a serial</button>` : "") +
+    (n ? `<button class="print" id="dlvSave">SAVE ${n}</button>` : `<button class="print" id="dlvDone">DONE</button>`) + `</div>`;
+  card.querySelectorAll("[data-ser]").forEach((b) => (b.onclick = () => { dlv.item = b.dataset.ser; dlv.msg = { tone: "", text: `Now scan the serial number on each ${esc(o.lines.find((l) => l.item_id === dlv.item).name)}.` }; drawTake(); poke(); }));
+  card.querySelectorAll("[data-less]").forEach((b) => (b.onclick = () => { dlvSet(b.dataset.less, (dlv.counts[b.dataset.less] || 0) - 1); drawTake(); poke(); }));
+  card.querySelectorAll("[data-more]").forEach((b) => (b.onclick = () => { dlvSet(b.dataset.more, (dlv.counts[b.dataset.more] || 0) + 1); drawTake(); poke(); }));
+  card.querySelectorAll("[data-num]").forEach((b) => (b.onclick = () => { dlv.item = b.dataset.num; searchTarget = "delivery"; drawTyper(); $("#typer").classList.add("on"); }));
+  $("#dlvBack").onclick = () => { dlv = dlvFresh(); drawTake(); };
+  $("#dlvCam").onclick = () => scanWithCamera((c) => dlvScan(c.trim()));
+  if ($("#dlvType")) $("#dlvType").onclick = () => { searchTarget = "serial"; serialTyped = ""; drawTyper(); $("#typer").classList.add("on"); };
+  if ($("#dlvSave")) $("#dlvSave").onclick = () => dlvSave();
+  if ($("#dlvDone")) $("#dlvDone").onclick = () => { dlv = dlvFresh(); drawTake(); };
+}
+/** A product on this delivery was scanned, or found on screen (then it isn't counted yet). */
+function dlvItem(item, scanned = true) {
+  const o = dlv.order, line = o && o.lines.find((l) => l.item_id === item.id);
+  if (!o) dlv.msg = { tone: "bad", text: "Choose the delivery first, then scan what's in it." };
+  else if (!line) dlv.msg = { tone: "bad", text: `<b>${esc(item.name)}</b> isn't on ${esc(o.number)}, so it wasn't counted. Check it's the right delivery. If it came anyway, use Add stock.` };
+  else {
+    dlv.item = item.id;
+    if (item.tracking_type === "serial") dlv.msg = { tone: "", text: `Now scan the serial number on each ${esc(item.name)}.` };
+    else {
+      if (scanned) dlvSet(item.id, (dlv.counts[item.id] || 0) + 1);
+      const extra = line.received + (dlv.counts[item.id] || 0) - line.qty;
+      dlv.msg = extra > 0 ? { tone: "bad", text: `<b>${esc(item.name)}</b>: ${extra} more than ordered. Count them again before saving.` } : { tone: "good", text: `<b>${esc(item.name)}</b>: ${dlv.counts[item.id] || 0} counted` };
+    }
+  }
+  drawTake(); poke();
+}
+function dlvScan(code, typed = false) {
+  code = (code || "").trim();
+  if (!code) return;
+  if (!S.items.length) { overlay("The stock list hasn't loaded", "Check the internet, then scan it again.", true); freshStock().catch(() => {}); return; }
+  const product = S.findByCode(code), mine = dlv, o = dlv.order;
+  if (product || !o) { if (product) dlvItem(product); else { dlv.msg = { tone: "bad", text: "Choose the delivery first, then scan what's in it." }; drawTake(); } return; }
+  const say = (tone, text) => { mine.msg = { tone, text }; if (dlv === mine) { drawTake(); poke(); } };
+  const line = dlv.item && dlvSerial(dlv.item) && o.lines.find((l) => l.item_id === dlv.item);
+  if (!line) return say("bad", `Nothing in the stock app has the code <b>${esc(code)}</b>. If it's a serial number, scan the product barcode or tap its name first.`);
+  if (!typed && looksLikeProductBarcode(code)) return say("bad", `<b>${esc(code)}</b> looks like a product barcode, so it wasn't booked in. Scan the barcode marked S/N or Serial.`);
+  const serial = S.normaliseSerial(code);
+  say("", `Saving <b>${esc(serial)}</b>\u2026`);
+  dlvQueue = dlvQueue.then(async () => {
+    const log = (what, undo = null) => takeSession.unshift({ name: serial, what, time: hhmm(), bad: !undo, undo });
+    try {
+      const r = await S.bookInSerial(line.item_id, serial, "delivery", o.number, o.id);
+      if (r.kind === "added") {
+        mine.order = { ...mine.order, lines: mine.order.lines.map((l) => (l.item_id === line.item_id ? { ...l, received: l.received + 1 } : l)) };
+        log(`Booked in: ${line.name} (delivery ${o.number})`, { kind: "serial", serial, at: Date.now() });
+        say("good", `\u2713 <b>${esc(serial)}</b> booked in, stock now ${r.newQty}`);
+      } else if (r.kind === "exists") { log(`Already booked in (${r.unit.item_name})`); say("bad", `<b>${esc(serial)}</b> was already booked in on ${shortDate(r.unit.received_at)} by ${esc(r.unit.received_by_name)} as ${esc(r.unit.item_name)}.`); }
+      else say("bad", esc(r.message));
+    } catch (e) { log("Not saved: " + friendlyError(e)); say("bad", `<b>${esc(serial)}</b> wasn't saved: ${esc(friendlyError(e))}`); }
+  });
+}
+/** Add what was counted to stock. True if there was nothing to save, or it was saved. */
+let dlvSaving = null;
+function dlvSave() {
+  if (dlvSaving) return dlvSaving;
+  if (!dlv.order || !dlvCount()) return Promise.resolve(true);
+  return (dlvSaving = dlvSaveNow().finally(() => { dlvSaving = null; }));
+}
+async function dlvSaveNow() {
+  const mine = dlv, n = dlvCount(), arrived = Object.entries(dlv.counts).map(([item_id, qty]) => ({ item_id, qty }));
+  overlay("Saving\u2026", `${mine.order.supplier}, ${mine.order.number}`, false, true);
+  try {
+    const order = await S.receiveDelivery(mine.order.id, arrived, mine.saveId);
+    const name = (id) => order.lines.find((l) => l.item_id === id).name, diff = notCounted(order, mine.saveId, arrived);
+    for (const a of order.receipts.find((r) => r.id === mine.saveId).lines) takeSession.unshift({ name: name(a.item_id), what: `Delivery ${order.number}: ${a.qty} added to stock`, time: hhmm() });
+    if (Object.keys(diff).length) { // an earlier try had saved, with a different count
+      Object.assign(mine, { order, counts: Object.fromEntries(Object.entries(diff).filter(([, q]) => q > 0)), saveId: dlvNewId(), msg: { tone: "bad", text: "Your first try did save. " + Object.entries(diff).map(([id, q]) => (q > 0 ? `<b>${esc(name(id))}</b>: ${q} more still to save.` : `<b>${esc(name(id))}</b>: ${-q} too many were added, so put that right with Stock take.`)).join(" ") } });
+      hideOverlay();
+      if (takeMode === "delivery") drawTake();
+      return false;
+    }
+    Object.assign(mine, { order, counts: {}, saveId: dlvNewId(), item: "", msg: { tone: "good", text: order.status === "received" ? "\u2713 Saved. Everything on this order has arrived." : `\u2713 Saved. Still to come: ${esc(order.lines.filter(toCome).map((l) => `${toCome(l)} \u00d7 ${l.name}`).join(", "))}` } });
+    overlay("Saved \u2713", `${n} added to stock`, false, true); hideOverlaySoon(900);
+    if (takeMode === "delivery") drawTake();
+    return true;
+  } catch (e) { overlay("Couldn't save the delivery", `${friendlyError(e)} You can try again: it can only be counted once.`, true); return false; }
 }
 
 /* ---------- off site (managers): units kept off site to keep them safe ---------- */
@@ -2188,6 +2357,7 @@ async function takeScan(code) {
   if (takeMode === "spot") { spotScan(code); return; }
   if (takeMode === "damage") { dmgScan(code); return; }
   if (takeMode === "offsite") { offScan(code); return; }
+  if (takeMode === "delivery") { dlvScan(code); return; }
   if (!code) return;
   takeScans.push({ code, mode: takeMode, during: takeSaving });
 }
@@ -2260,12 +2430,13 @@ async function takeSaveNow(auto) {
 document.querySelectorAll("#takeModes button").forEach((b) => (b.onclick = async () => {
   if (b.dataset.m === takeMode) return;
   if (takeItem && !(await takeSave(true))) return;
-  takeMode = b.dataset.m; bookItem = null; bookMsg = null; bookRef = ""; drawTake();
+  if (!(await dlvSave())) return;
+  takeMode = b.dataset.m; bookItem = null; bookMsg = null; bookRef = ""; dlv = dlvFresh(); drawTake();
 }));
 $("#takeFind").onclick = () => { pickForTake = true; stockSearch = ""; openStock("take"); };
 $("#takeNew").onclick = () => openNewItem({});
 // Leaving the stock screens saves any count in progress first.
-async function leaveToHome() { if (takeItem && !(await takeSave(true))) return; pickForTake = false; home(); }
+async function leaveToHome() { if ((takeItem && !(await takeSave(true))) || !(await dlvSave())) return; dlv = dlvFresh(); pickForTake = false; home(); }
 
 // New item form
 let niNewId = ""; // the new item's id: the same one if its save has to be tried again
@@ -2333,18 +2504,31 @@ document.querySelectorAll("#niTrack button").forEach((b) => (b.onclick = (e) => 
 $("#niPrintAfter button").onclick = (e) => { e.preventDefault(); niPrintAfter = !niPrintAfter; drawNewItem(); };
 $("#niScan").onclick = (e) => { e.preventDefault(); scanWithCamera((code) => { $("#niBarcode").value = code.trim(); drawNewItem(); }); };
 // Photos: the same size and format the stock app uses (up to 600 x 600, JPEG 80%).
-function shrinkPhoto(dataUrl) {
+function shrinkPhoto(dataUrl, side = 600, quality = 0.8) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const k = Math.min(1, 600 / img.width, 600 / img.height);
+      const k = Math.min(1, side / img.width, side / img.height);
       const c = document.createElement("canvas");
       c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
       c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-      resolve(c.toDataURL("image/jpeg", 0.8));
+      resolve(c.toDataURL("image/jpeg", quality));
     };
     img.onerror = () => reject(new Error("That picture couldn't be read."));
     img.src = dataUrl;
+  });
+}
+/** The camera, for a photo of a packed order. "" if they came back without taking one. */
+function takePicture(title) {
+  if (NATIVE && window.Capacitor.Plugins.Camera)
+    return window.Capacitor.Plugins.Camera.getPhoto({ quality: 80, resultType: "dataUrl", source: "CAMERA", width: 1600, correctOrientation: true, promptLabelHeader: title })
+      .then((p) => (p && p.dataUrl) || "", (e) => { if (/cancel/i.test(e && e.message)) return ""; throw e; });
+  return new Promise((resolve, reject) => {
+    const f = document.createElement("input");
+    f.type = "file"; f.accept = "image/*"; f.capture = "environment";
+    f.oncancel = () => resolve("");
+    f.onchange = () => { if (!f.files[0]) return resolve(""); const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = () => reject(new Error("That picture couldn't be read.")); r.readAsDataURL(f.files[0]); };
+    f.click();
   });
 }
 async function usePhoto(dataUrl) {
@@ -2550,7 +2734,7 @@ $("#exportBtn").onclick = async () => {
 };
 // Search typing pop-up
 let searchTarget = "log", serialTyped = "";
-const typerValue = () => (searchTarget === "look" || searchTarget === "ret" ? serialTyped : String(searchTarget).startsWith("mo_") ? moTyped(searchTarget) : searchTarget === "tabletname" ? settings.tabletName || "" : searchTarget === "offtaken" ? off.takenBy || "" : searchTarget === "offplace" ? off.place : searchTarget === "offserial" ? serialTyped : searchTarget === "dmgnote" ? dmg.note : searchTarget === "dmgserial" ? serialTyped : searchTarget === "spot" ? String(spot.count) : searchTarget === "location" ? locTyped : searchTarget === "bookref" ? bookRef : searchTarget === "serial" ? serialTyped : searchTarget === "count" ? (takeCounted ? String(takeCount) : "") : searchTarget === "stock" ? stockSearch : search);
+const typerValue = () => (searchTarget === "delivery" ? String(dlv.counts[dlv.item] || "") : searchTarget === "look" || searchTarget === "ret" ? serialTyped : String(searchTarget).startsWith("mo_") ? moTyped(searchTarget) : searchTarget === "tabletname" ? settings.tabletName || "" : searchTarget === "offtaken" ? off.takenBy || "" : searchTarget === "offplace" ? off.place : searchTarget === "offserial" ? serialTyped : searchTarget === "dmgnote" ? dmg.note : searchTarget === "dmgserial" ? serialTyped : searchTarget === "spot" ? String(spot.count) : searchTarget === "location" ? locTyped : searchTarget === "bookref" ? bookRef : searchTarget === "serial" ? serialTyped : searchTarget === "count" ? (takeCounted ? String(takeCount) : "") : searchTarget === "stock" ? stockSearch : search);
 const typerSet = (v) => {
   if (String(searchTarget).startsWith("mo_")) return moSet(searchTarget, v);
   if (searchTarget === "look" || searchTarget === "ret") { serialTyped = v.toUpperCase().slice(0, 40); return; }
@@ -2561,6 +2745,7 @@ const typerSet = (v) => {
   if (searchTarget === "dmgnote") { dmg.note = v.slice(0, 200); drawTake(); return; }
   if (searchTarget === "location") { locTyped = v.slice(0, 60); return; }
   if (searchTarget === "spot") { spot.count = Math.min(99999, parseInt(v.replace(/\D/g, ""), 10) || 0); drawTake(); return; }
+  if (searchTarget === "delivery") { dlvSet(dlv.item, parseInt(v.replace(/\D/g, ""), 10) || 0); drawTake(); return; }
   if (searchTarget === "bookref") { bookRef = v.toUpperCase().slice(0, 60); drawTake(); return; }
   if (searchTarget === "count") { const d = v.replace(/\D/g, ""); takeCounted = d !== ""; takeCount = Math.min(99999, parseInt(d, 10) || 0); drawTake(); return; }
   return searchTarget === "stock" ? setStockSearch(v) : setSearch(v);
@@ -2576,7 +2761,7 @@ onKey($("#typerKbd"), (b) => {
     $("#typer").classList.remove("on");
     if (searchTarget === "look" && serialTyped.trim()) lookUp(serialTyped.trim());
     if (searchTarget === "ret" && serialTyped.trim()) retScan(serialTyped.trim());
-    if (searchTarget === "serial" && serialTyped.trim()) bookScan(serialTyped, true);
+    if (searchTarget === "serial" && serialTyped.trim()) { if (takeMode === "delivery") dlvScan(serialTyped, true); else bookScan(serialTyped, true); }
     if (searchTarget === "offserial" && serialTyped.trim()) offScan(serialTyped.trim());
     if (searchTarget === "dmgserial") { if (serialTyped.trim()) dmgScan(serialTyped.trim()); else if (dmg.item && !dmg.unit) { dmg.serialText = ""; drawTake(); } }
     if (searchTarget === "location" && locTyped.trim() && locDone) locDone(locTyped.trim());
@@ -2753,8 +2938,8 @@ function drawOrders() {
   $("#oList").querySelectorAll("[data-oid]").forEach((b) => (b.onclick = () => {
     const o = oData.orders.find((x) => x.id === b.dataset.oid);
     if (!o) return;
-    if (o.stage === "done" && o.label && o.label.none) return overlay(`Order #${o.number} is done`, `Marked done without a label at ${timeOf(o.label.at)} by ${o.label.name || "?"}.`);
-    if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}`);
+    if (o.stage === "done" && o.label && o.label.none) return overlay(`Order #${o.number} is done`, `Marked done without a label at ${timeOf(o.label.at)} by ${o.label.name || "?"}.${photosText(o)}`, false, false, photoChoice(o));
+    if (o.stage === "done") return overlay(`Order #${o.number} is done`, `Order Label printed at ${timeOf(o.label && o.label.at)} by ${(o.label && o.label.name) || "?"}.\nCard reader: ${(o.label && o.label.sumup) || "none"} · Tablet: ${(o.label && o.label.tablet) || "none"}${photosText(o)}`, false, false, photoChoice(o));
     if (o.stage === "to_label") return overlay(`#${o.number} is made`, `Made by ${(o.made_by && o.made_by.name) || "?"} at ${timeOf(o.made_by && o.made_by.at)}. ${isMultiUnit(o) ? "Label each unit next: scan its tag, then its tablet." : "Print its Order Label next."}`, false, false,
       { label: isMultiUnit(o) ? "Label units" : "Print its Order Label", closeLabel: "Cancel", run: () => openOrderLabelFor(o, "", true), second: { label: "Mark as done", run: () => markDoneFlow(o) }, third: { label: "Undo Made", run: () => undoMadeFlow(o) } });
     if (tabOf(o) === "hold") return overlay(`#${o.number} is on hold`, `${o.on_hold.label}. Put on hold by ${o.on_hold.name} on ${dayMonth(o.on_hold.at)}.\nRelease it when it's ready to pick: it goes back to To pick and onto the pick list.`, false, false,
@@ -2894,6 +3079,9 @@ function openOrderLabelFor(o, note = "", quiet = false) {
   overlay(`#${o.number} made ✓`, `${what ? `Now scan ${what} going in this box, then press PRINT.` : "Press PRINT for its Order Label."}${note ? `\n\n${note}` : ""}`, !!note,
     false, { label: "Undo Made", closeLabel: "OK", run: () => undoMadeFlow(o), ...(serialPartsOf(o).length ? {} : { second: { label: "Mark as done (no label)", run: () => markDoneFlow(o) } }) });
 }
+/** "Add a photo" under a message about an order that's done, if Payaz Stock can take one */
+const photoChoice = (o) => { const p = photoButton(o.number); return p && { ...p, closeLabel: "OK" }; };
+const photosText = (o) => (o.photo_count ? `\n${o.photo_count} photo${o.photo_count === 1 ? "" : "s"} of it packed` : "");
 const serialPartsOf = (o) => Object.keys(sumByItem(o.picked || [])).map(itemOf).filter((it) => it && it.tracking_type === "serial");
 /** Mark a made order done without an Order Label (items that don't need one). */
 function markDoneFlow(o) {
@@ -2906,7 +3094,7 @@ function markDoneFlow(o) {
       await S.markDone(o.id);
       vals.order = ""; vals.sumup = ""; vals.tablet = ""; Object.keys(serialInfo).forEach((k) => (serialInfo[k] = null));
       openOrders("done"); loadOrders(false);
-      overlay(`#${o.number} done \u2713`, "No label needed. It's on the Done today list.");
+      overlay(`#${o.number} done \u2713`, "No label needed. It's on the Done today list.", false, false, photoChoice(o));
     } catch (e) { overlay("Couldn't mark it done", friendlyError(e), true); }
   } });
 }
@@ -3109,7 +3297,7 @@ async function labelUnit(n, tablet, note = "") {
     if (r.done) {
       oData.loaded && loadOrders(false);
       const fin = () => { un.order = null; openOrders("done"); };
-      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length);
+      overlay(`#${o.number} done ✓`, [`All ${un.plan.total} units labelled. It's on the Done today list${o.source === "invoice" ? " and marked Done (Shipped) in the Ops dashboard" : ""}.`, ...d.problems].join("\n"), !!d.problems.length, false, photoChoice(o));
       $("#ovBtn").onclick = () => { hideOverlay(); $("#ovBtn").onclick = hideOverlay; fin(); };
       return;
     }
@@ -3695,6 +3883,8 @@ $("#whoConnect").onclick = () => openAddMe("", "", "connect");
 async function lockNow(idle = false) {
   if (!S.person) return;
   if (takeItem && !(await takeSave(true))) { if (!idle) return; }
+  if (!(await dlvSave())) { if (!idle) return; queueNote(`The count for delivery ${dlv.order.number} may not have been saved. Check the order in Payaz Stock before counting it again.`); }
+  dlv = dlvFresh();
   takeItem = null; bookItem = null; pickForTake = false;
   if (printAsk) { // nobody said whether that label came out: leave a note for whoever is next
     const v = printAsk.values;

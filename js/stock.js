@@ -8,6 +8,7 @@ import {
   initializeFirestore, collection, getDocs, doc, getDoc, writeBatch, runTransaction,
   query, where, getCountFromServer, serverTimestamp, orderBy, limit,
 } from "./firebase.js";
+import { cantArrive, countIn } from "./delivery.js";
 
 // Public web settings of the Payaz Stock app (the same values its website uses).
 // Access is controlled by sign-in and the database rules, not by this key.
@@ -767,6 +768,17 @@ export const stock = {
     const { user } = await this._ctx(personId);
     return this.ordersApi("labelled", { number, sumup, tablet, device: this.deviceName }, user);
   },
+  /** Can Payaz Stock take photos of packed orders yet? Asked once it has answered yes. */
+  photosReady: false,
+  async canPhoto() {
+    if (!this.photosReady) try { this.photosReady = !!(await (await fetchSoon(`${SERVER}/api/orders/photo`, {}, 6000)).json()).photos; } catch (e) {}
+    return this.photosReady;
+  },
+  /** A photo of a packed order. The same photo sent twice is kept once. */
+  async orderPhoto(number, photoId, image, personId = null) {
+    const { user } = await this._ctx(personId);
+    return this.ordersApi("photo", { number, photoId, image, device: this.deviceName }, user);
+  },
   /** Orders whose picked card readers / tablets weren't scanned out on an Order Label in time.
    *  Returns { orders: [{ id, number, customer, stage, picked_at, picked_by, missing: [{ item_id, name, qty }] }], days }. */
   unaccounted() { return this.ordersApi("unaccounted", {}); },
@@ -1201,9 +1213,10 @@ export const stock = {
    * Book one unit in (the same as Payaz Stock's Book in serials): its record and a
    * history entry; for a new delivery, stock up by 1 with a movement.
    *   mode: "delivery" (adds 1 to stock) or "shelf" (already counted, stock unchanged)
+   *   orderId: the supplier order it arrived on, counted as arrived in the same save
    * Returns { kind: "added" | "exists" | "invalid", unit, message }.
    */
-  async bookInSerial(itemId, rawSerial, mode, ref = "") {
+  async bookInSerial(itemId, rawSerial, mode, ref = "", orderId = "") {
     init();
     if (!this.user) throw new Error("Sign in to the stock app first.");
     const serial = this.normaliseSerial(rawSerial), key = this.serialKey(rawSerial);
@@ -1226,6 +1239,7 @@ export const stock = {
       const itemSnap = await tx.get(itemRef);
       if (!itemSnap.exists()) throw new Error("That item isn't in the stock app any more.");
       const item = { id: itemSnap.id, ...itemSnap.data() };
+      const order = orderId && mode === "delivery" ? await this.readSupplierOrder(tx, orderId, [item]) : null;
       const now = new Date().toISOString();
       const unit = {
         serial_key: key, serial_number: serial, item_id: item.id, item_name: item.name, item_sku: item.SKU,
@@ -1233,6 +1247,7 @@ export const stock = {
         received_mode: mode === "shelf" ? "shelf" : "delivery", updated_at: now,
       };
       if (ref) unit.received_ref = ref;
+      if (order) { unit.received_order_id = orderId; tx.update(doc(db, "purchase_orders", orderId), countIn(order, [{ item_id: item.id, qty: 1 }], now)); }
       let newQty = Number(item.quantity_on_hand) || 0, raised = false;
       // Units kept off site aren't on the shelf: compare with the count on site
       const shelfOver = unit.received_mode === "shelf" && inStockBefore + 1 > newQty - offSite(item);
@@ -1269,6 +1284,61 @@ export const stock = {
     return result;
   },
 
+  /* Deliveries: orders to suppliers, made in Payaz Stock (purchase_orders). */
+  async supplierOrders() {
+    init();
+    const s = await getDocs(query(collection(db, "purchase_orders"), where("status", "==", "ordered")));
+    return s.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => (a.due || "9").localeCompare(b.due || "9"));
+  },
+  /** Inside a save, before it writes anything. items: what is arriving, which must be on the order. */
+  async readSupplierOrder(tx, id, items = []) {
+    const snap = await tx.get(doc(db, "purchase_orders", id));
+    if (!snap.exists()) throw new Error("That supplier order is no longer there.");
+    const order = { ...snap.data(), id };
+    const why = items.map((i) => cantArrive(order, i.id, i.name)).find(Boolean);
+    if (why) throw new Error(why);
+    return order;
+  },
+  /** Count a delivery into stock and against its order, in one save. arrived: [{ item_id, qty }].
+   *  saveId is the same for every try, so a delivery is only ever counted once. */
+  async receiveDelivery(orderId, arrived, saveId) {
+    init();
+    if (!this.user) throw new Error("Sign in to the stock app first.");
+    const who = { id: this.user.uid, name: this.userName };
+    let changed = [];
+    const saved = await runTransaction(db, async (tx) => {
+      changed = [];
+      const before = await this.readSupplierOrder(tx, orderId);
+      if ((before.receipts || []).some((r) => r.id === saveId)) return before; // saved by an earlier try
+      const items = [];
+      for (const a of arrived) {
+        const snap = await tx.get(doc(db, "items", a.item_id));
+        if (!snap.exists()) throw new Error("One of these products isn't in the stock app any more.");
+        items.push({ id: snap.id, ...snap.data() });
+      }
+      const now = new Date().toISOString();
+      items.forEach((item, i) => {
+        const why = cantArrive(before, item.id, item.name), n = arrived[i].qty;
+        if (why) throw new Error(why);
+        if (item.tracking_type === "serial") throw new Error(`${item.name} is tracked by serial number: scan the serial on each unit.`);
+        const oldQty = Number(item.quantity_on_hand) || 0, newQty = oldQty + n, movId = `mov_${saveId}_${i}`;
+        tx.update(doc(db, "items", item.id), { quantity_on_hand: newQty, updated_at: now });
+        tx.set(doc(db, "movements", movId), {
+          id: movId, timestamp: now, item_id: item.id, item_name: item.name, item_sku: item.SKU || "", serial_number: null,
+          direction: "in", quantity_delta: n, location_from: before.supplier, location_to: item.location || "",
+          user_id: who.id, user_name: who.name,
+          reason: `[Supplier order ${before.number}] ${n} arrived from ${before.supplier} (Old: ${oldQty} \u2192 New: ${newQty})`, source: "scan",
+        });
+        changed.push({ ...item, quantity_on_hand: newQty, updated_at: now });
+      });
+      const change = { ...countIn(before, arrived, now), receipts: [...(before.receipts || []), { id: saveId, at: now, name: who.name, lines: arrived }] };
+      tx.update(doc(db, "purchase_orders", orderId), change);
+      return { ...before, ...change };
+    });
+    for (const c of changed) { const i = this.items.findIndex((x) => x.id === c.id); if (i >= 0) this.items[i] = c; }
+    return saved;
+  },
+
   /** Undo a unit booked in by mistake: only the person who scanned it, within 15
    *  minutes (the database rules check both). Takes 1 off stock if the booking added 1. */
   async undoBookIn(rawSerial) {
@@ -1287,7 +1357,10 @@ export const stock = {
       const raised = u.received_raised ?? u.received_mode === "delivery";
       const itemRef = doc(db, "items", u.item_id);
       const itemSnap = raised ? await tx.get(itemRef) : null;
+      // Booked in against a supplier order: it hasn't arrived after all
+      const order = u.received_order_id ? await this.readSupplierOrder(tx, u.received_order_id) : null;
       const now = new Date().toISOString(), note = "Scanned by mistake: undone by the person who scanned it";
+      if (order) tx.update(doc(db, "purchase_orders", u.received_order_id), countIn(order, [{ item_id: u.item_id, qty: -1 }], now));
       tx.update(unitRef, { status: "cancelled", cancelled_at: now, cancelled_by_id: who.id, cancelled_by_name: who.name, note, updated_at: now });
       let newQty = null;
       if (itemSnap && itemSnap.exists()) {
